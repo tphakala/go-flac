@@ -98,10 +98,19 @@ func TestPlanMatchesPerOrderRescan(t *testing.T) {
 }
 
 // TestPlanResidualInt64WrappedSum checks that residuals whose zigzag sum wraps 64
-// bits do not panic. The merged partition then has a smaller mean than its halves
-// and would index the table below its first column. The frame encoder checks the
-// residual range before planning, but CostResidual64 on its own does not.
+// bits still give a plan that can be written. Both residuals need the largest
+// parameter, but the merged sum wraps to 0, whose estimate lies below the table's
+// first column. The frame encoder checks the residual range before planning, but
+// CostResidual64 on its own does not.
 func TestPlanResidualInt64WrappedSum(t *testing.T) {
 	var sc Scratch
-	PlanResidualInt64([]int64{1 << 62, 1 << 62}, 2, 0, 1, &sc)
+	_, plans, paramBits, _ := PlanResidualInt64([]int64{1 << 62, 1 << 62}, 2, 0, 1, &sc)
+	if paramBits != 5 || len(plans) == 0 {
+		t.Fatalf("got %d partitions with %d-bit parameters, want 5-bit parameters", len(plans), paramBits)
+	}
+	for i, pl := range plans {
+		if pl.escape || pl.param != maxParam5 {
+			t.Errorf("partition %d: escape %v, parameter %d, want parameter %d", i, pl.escape, pl.param, maxParam5)
+		}
+	}
 }
