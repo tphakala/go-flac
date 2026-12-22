@@ -7,22 +7,23 @@ import "encoding/binary"
 // It is the exact inverse of appendPacked, so re-packing the result reproduces src.
 //
 // 16-bit PCM (CD audio, the 48 kHz capture path) is the overwhelmingly common
-// case, so mono and stereo at that width take widened-load fast paths; every
-// other width and channel count uses the generic byte unpacker. The fast paths
-// produce identical int32 values to the generic path on little-endian hosts,
-// which is every architecture this package targets.
+// case and 24-bit PCM the usual high-resolution one, so mono and stereo at those
+// widths take widened-load fast paths; every other width and channel count uses
+// the generic byte unpacker. The fast paths produce the same int32 values as the
+// generic path.
 func deinterleaveSamples(ch [][]int32, src []byte, blockSize, nch, bytesPS int) {
-	if bytesPS == 2 {
-		switch nch {
-		case 1:
-			deinterleave16Mono(ch[0], src, blockSize)
-			return
-		case 2:
-			deinterleave16Stereo(ch[0], ch[1], src, blockSize)
-			return
-		}
+	switch {
+	case bytesPS == 2 && nch == 1:
+		deinterleave16Mono(ch[0], src, blockSize)
+	case bytesPS == 2 && nch == 2:
+		deinterleave16Stereo(ch[0], ch[1], src, blockSize)
+	case bytesPS == 3 && nch == 1:
+		deinterleave24Mono(ch[0], src, blockSize)
+	case bytesPS == 3 && nch == 2:
+		deinterleave24Stereo(ch[0], ch[1], src, blockSize)
+	default:
+		deinterleaveSamplesGeneric(ch, src, blockSize, nch, bytesPS)
 	}
-	deinterleaveSamplesGeneric(ch, src, blockSize, nch, bytesPS)
 }
 
 // deinterleave16Mono fills dst[:n] from n consecutive little-endian int16
@@ -67,6 +68,50 @@ func deinterleave16Stereo(left, right []int32, src []byte, n int) {
 		left[i] = int32(int16(w))
 		right[i] = int32(int16(w >> 16))
 	}
+}
+
+// deinterleave24Mono fills dst[:n] from n consecutive little-endian 24-bit
+// samples in src, sign-extending each to int32. Two samples come from each 64-bit
+// load, whose last two bytes belong to the next pair, so the loop stops while a
+// full load is still inside src and the tail reads one sample at a time.
+func deinterleave24Mono(dst []int32, src []byte, n int) {
+	dst = dst[:n]
+	src = src[:3*n]
+	i := 0
+	for ; 3*i+8 <= len(src); i += 2 {
+		w := binary.LittleEndian.Uint64(src[3*i:])
+		dst[i] = int32(uint32(w)<<8) >> 8
+		dst[i+1] = int32(uint32(w>>16)) >> 8
+	}
+	for ; i < n; i++ {
+		dst[i] = le24(src[3*i:])
+	}
+}
+
+// deinterleave24Stereo splits 2*n interleaved little-endian 24-bit samples
+// (L0,R0,L1,R1,...) into left[:n] and right[:n], sign-extending each to int32. It
+// takes one stereo frame per 64-bit load; the last frame has only its own 6 bytes
+// left, so the tail reads it.
+func deinterleave24Stereo(left, right []int32, src []byte, n int) {
+	left = left[:n]
+	right = right[:n]
+	src = src[:6*n]
+	i := 0
+	for ; 6*i+8 <= len(src); i++ {
+		w := binary.LittleEndian.Uint64(src[6*i:])
+		left[i] = int32(uint32(w)<<8) >> 8
+		right[i] = int32(uint32(w>>16)) >> 8
+	}
+	for ; i < n; i++ {
+		left[i] = le24(src[6*i:])
+		right[i] = le24(src[6*i+3:])
+	}
+}
+
+// le24 returns the little-endian 24-bit sample at the start of b, sign-extended.
+func le24(b []byte) int32 {
+	_ = b[2]
+	return int32(uint32(b[0])<<8|uint32(b[1])<<16|uint32(b[2])<<24) >> 8
 }
 
 // deinterleaveSamplesGeneric is the byte-at-a-time unpacker for the sample

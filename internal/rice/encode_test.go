@@ -3,6 +3,7 @@ package rice
 import (
 	"bytes"
 	"math"
+	"math/bits"
 	"math/rand"
 	"testing"
 
@@ -110,5 +111,19 @@ func TestCostMatchesWrittenBits(t *testing.T) {
 	written := EncodeResidual(bw, res, 8, 0, 2, &sc)
 	if got := CostResidual(res, 8, 0, 2, &sc); got != written {
 		t.Fatalf("CostResidual=%d, EncodeResidual wrote=%d", got, written)
+	}
+}
+
+// TestLenQuoMatchesDivision checks lenQuo on both sides of each boundary where
+// the quotient gains a bit.
+func TestLenQuoMatchesDivision(t *testing.T) {
+	for _, n := range []uint64{1, 2, 3, 127, 128, 4095, 4096, 65535} {
+		for d := range bits.LeadingZeros64(n) + 1 {
+			for _, s := range []uint64{0, n<<d - 1, n << d, n<<d + 1, math.MaxUint64} {
+				if got, want := lenQuo(s, n), bits.Len64(s/n); got != want {
+					t.Errorf("lenQuo(%d, %d) = %d, want %d", s, n, got, want)
+				}
+			}
+		}
 	}
 }

@@ -2,6 +2,7 @@ package pcm
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-flac/internal/frame"
@@ -126,6 +127,36 @@ func TestDeinterleave16StereoTails(t *testing.T) {
 		for i := range n {
 			if gotL[i] != wantL[i] || gotR[i] != wantR[i] {
 				t.Fatalf("n=%d i=%d: got L=%d R=%d, want L=%d R=%d", n, i, gotL[i], gotR[i], wantL[i], wantR[i])
+			}
+		}
+	}
+}
+
+// TestDeinterleave24MatchesGeneric checks the 24-bit fast paths against the byte
+// unpacker. The sizes put the end of src at every offset from the last 64-bit
+// load, and src has no spare capacity, so a load past the end panics.
+func TestDeinterleave24MatchesGeneric(t *testing.T) {
+	sizes := []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 4095, 4096, 4097}
+	for _, nch := range []int{1, 2} {
+		for _, n := range sizes {
+			src := make([]byte, 3*nch*n)
+			for i := range src {
+				src[i] = byte(i*197 + i>>8 + 11) // both signs, no short period
+			}
+			var got, want [2][]int32
+			for c := range nch {
+				got[c], want[c] = make([]int32, n), make([]int32, n)
+			}
+			deinterleaveSamplesGeneric(want[:nch], src, n, nch, 3)
+			if nch == 1 {
+				deinterleave24Mono(got[0], src, n)
+			} else {
+				deinterleave24Stereo(got[0], got[1], src, n)
+			}
+			for c := range nch {
+				if !slices.Equal(got[c], want[c]) {
+					t.Fatalf("%d channels, n=%d: channel %d differs from the generic unpacker", nch, n, c)
+				}
 			}
 		}
 	}

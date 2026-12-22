@@ -32,14 +32,14 @@ func paramsLevel(t *testing.T, level int) Params {
 }
 
 func TestWastedBits64(t *testing.T) {
-	if g := wastedBits64([]int64{0, 0}); g != 0 {
-		t.Fatalf("all-zero wastedBits64 = %d, want 0", g)
+	if g := wastedBits([]int64{0, 0}); g != 0 {
+		t.Fatalf("all-zero wastedBits = %d, want 0", g)
 	}
-	if g := wastedBits64([]int64{8, 16, 24}); g != 3 {
-		t.Fatalf("wastedBits64 = %d, want 3", g)
+	if g := wastedBits([]int64{8, 16, 24}); g != 3 {
+		t.Fatalf("wastedBits = %d, want 3", g)
 	}
-	if g := wastedBits64([]int64{1 << 33}); g != 33 {
-		t.Fatalf("wastedBits64(1<<33) = %d, want 33", g)
+	if g := wastedBits([]int64{1 << 33}); g != 33 {
+		t.Fatalf("wastedBits(1<<33) = %d, want 33", g)
 	}
 }
 

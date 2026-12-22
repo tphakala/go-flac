@@ -200,33 +200,28 @@ func EncodeResidual(bw *bitio.Writer, res []int32, blockSize, predOrder, maxPart
 }
 
 // WritePlanned emits the partitioned-Rice body for res using a precomputed plan
-// (from PlanResidualInt32), computing zigzag(res[i]) on the fly. It writes the
-// 2-bit method, the 4-bit partition order, the per-partition parameter/escape
-// fields, and the residual payloads, returning the bits written. It performs no
-// search; the partition order is recovered from len(plans).
-func WritePlanned(bw *bitio.Writer, res []int32, predOrder, blockSize int, plans []PartPlan, paramBits int) int {
+// (from PlanResidualInt32 or PlanResidualInt64). It writes the 2-bit method, the
+// 4-bit partition order, the per-partition parameter/escape fields, and the
+// residual payloads, returning the bits written. It performs no search; the
+// partition order is recovered from len(plans).
+func WritePlanned[T Sample](bw *bitio.Writer, res []T, predOrder, blockSize int, plans []PartPlan, paramBits int) int {
 	method := method4bit
 	escapeCode := uint64(escape4)
 	if paramBits == 5 {
 		method = method5bit
 		escapeCode = uint64(escape5)
 	}
-	po := bits.Len(uint(len(plans))) - 1 // partitions = 1<<po
+	po := bits.Len(uint(len(plans))) - 1 // len(plans) = 1<<po
 	written := 2 + 4
 	bw.WriteBits(uint64(method), 2)
 	bw.WriteBits(uint64(po), 4)
-	partitions := 1 << po
-	partLen := blockSize / partitions
+	partLen := blockSize >> po
 	idx := 0
-	for p := range partitions {
+	for p, pl := range plans {
 		n := partLen
 		if p == 0 {
-			n -= predOrder
-			if n < 0 {
-				n = 0
-			}
+			n = max(n-predOrder, 0)
 		}
-		pl := plans[p]
 		written += paramBits + pl.payload
 		if pl.escape {
 			bw.WriteBits(escapeCode, uint(paramBits))
@@ -235,25 +230,8 @@ func WritePlanned(bw *bitio.Writer, res []int32, predOrder, blockSize int, plans
 				bw.WriteSignedBits(int64(res[idx+i]), uint(pl.rawBits))
 			}
 		} else {
-			k := uint(pl.param)
 			bw.WriteBits(uint64(pl.param), uint(paramBits))
-			mask := (uint64(1) << k) - 1
-			stop := uint64(1) << k
-			// Combine the unary quotient's stop bit and the k remainder bits into a
-			// single WriteBits when the total width q+1+k fits (<= 57). k <= maxParam5
-			// (30) keeps maxQ non-negative; rare large-quotient outliers fall back to
-			// the split unary+remainder form. Byte-identical to the split path.
-			maxQ := uint64(56 - k)
-			for i := range n {
-				u := zigzag(res[idx+i])
-				q := u >> k
-				if q <= maxQ {
-					bw.WriteBits(stop|(u&mask), uint(q)+1+k)
-				} else {
-					bw.WriteUnary(q)
-					bw.WriteBits(u&mask, k)
-				}
-			}
+			bitio.WriteRice(bw, res[idx:idx+n], uint(pl.param))
 		}
 		idx += n
 	}
@@ -268,71 +246,12 @@ func CostResidual(res []int32, blockSize, predOrder, maxPartOrder int, sc *Scrat
 }
 
 // EncodeResidual64 is the int64-residual analogue of EncodeResidual, for wide
-// (25-32 bps) subframes. It plans the partition then emits it via WritePlanned64.
+// (25-32 bps) subframes. It plans the partition then emits it via WritePlanned.
 // The chosen plan aliases sc.plans, so no other rice call may run between the
 // PlanResidualInt64 below and the write loop.
 func EncodeResidual64(bw *bitio.Writer, res []int64, blockSize, predOrder, maxPartOrder int, sc *Scratch) int {
 	_, plans, paramBits, _ := PlanResidualInt64(res, blockSize, predOrder, maxPartOrder, sc)
-	return WritePlanned64(bw, res, predOrder, blockSize, plans, paramBits)
-}
-
-// WritePlanned64 is the int64-residual analogue of WritePlanned, for wide
-// (25-32 bps) subframes. It computes zigzag64(res[i]) on the fly and performs no
-// search; the partition order is recovered from len(plans).
-func WritePlanned64(bw *bitio.Writer, res []int64, predOrder, blockSize int, plans []PartPlan, paramBits int) int {
-	method := method4bit
-	escapeCode := uint64(escape4)
-	if paramBits == 5 {
-		method = method5bit
-		escapeCode = uint64(escape5)
-	}
-	po := bits.Len(uint(len(plans))) - 1 // partitions = 1<<po
-	written := 2 + 4
-	bw.WriteBits(uint64(method), 2)
-	bw.WriteBits(uint64(po), 4)
-	partitions := 1 << po
-	partLen := blockSize / partitions
-	idx := 0
-	for p := range partitions {
-		n := partLen
-		if p == 0 {
-			n -= predOrder
-			if n < 0 {
-				n = 0
-			}
-		}
-		pl := plans[p]
-		written += paramBits + pl.payload
-		if pl.escape {
-			bw.WriteBits(escapeCode, uint(paramBits))
-			bw.WriteBits(uint64(pl.rawBits), 5)
-			for i := range n {
-				bw.WriteSignedBits(res[idx+i], uint(pl.rawBits))
-			}
-		} else {
-			k := uint(pl.param)
-			bw.WriteBits(uint64(pl.param), uint(paramBits))
-			mask := (uint64(1) << k) - 1
-			stop := uint64(1) << k
-			// Combine the unary quotient's stop bit and the k remainder bits into a
-			// single WriteBits when the total width q+1+k fits (<= 57). k <= maxParam5
-			// (30) keeps maxQ non-negative; rare large-quotient outliers fall back to
-			// the split unary+remainder form. Byte-identical to the split path.
-			maxQ := uint64(56 - k)
-			for i := range n {
-				u := zigzag64(res[idx+i])
-				q := u >> k
-				if q <= maxQ {
-					bw.WriteBits(stop|(u&mask), uint(q)+1+k)
-				} else {
-					bw.WriteUnary(q)
-					bw.WriteBits(u&mask, k)
-				}
-			}
-		}
-		idx += n
-	}
-	return written
+	return WritePlanned(bw, res, predOrder, blockSize, plans, paramBits)
 }
 
 // CostResidual64 returns the bits EncodeResidual64 would write for res.
@@ -609,8 +528,7 @@ func choosePartition(sums []uint64, maxU uint64, n, kHi int) PartPlan {
 	// bestParam windowed search, byte-identical to bestParam(zz).
 	est := 0
 	if n > 0 {
-		mean := sums[0] / uint64(n)
-		est = bits.Len64(mean)
+		est = lenQuo(sums[0], uint64(n))
 	}
 	lo, hi := est-1, est+2
 	if lo < 0 {
@@ -640,4 +558,19 @@ func choosePartition(sums []uint64, maxU uint64, n, kHi int) PartPlan {
 		}
 	}
 	return PartPlan{param: best, payload: int(bestBits)}
+}
+
+// lenQuo returns bits.Len64(s / n) without dividing. n must be at least 1. With
+// d = Len64(s) - Len64(n), s/n lies strictly between 2^(d-1) and 2^(d+1), so the
+// quotient has d or d+1 bits and one comparison decides. n<<d has the bit length
+// of s, so it cannot overflow.
+func lenQuo(s, n uint64) int {
+	d := bits.Len64(s) - bits.Len64(n)
+	if d < 0 {
+		return 0
+	}
+	if s >= n<<uint(d) {
+		return d + 1
+	}
+	return d
 }
