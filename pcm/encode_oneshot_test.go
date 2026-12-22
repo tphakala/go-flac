@@ -394,6 +394,41 @@ func TestEncodeInterleavedContextCancel(t *testing.T) {
 	}
 }
 
+// TestEncodeInterleavedContextCancelShapeChange cancels a call of another shape between
+// two encodes of the same one. prepare decides buffer reuse from the shape it recorded
+// last, so a canceled call must leave that record matching the buffers it resized: a
+// stale LPC order costs compression without breaking the round trip, hence the
+// comparison with a fresh encoder's bytes.
+func TestEncodeInterleavedContextCancelShapeChange(t *testing.T) {
+	cfg := Config{SampleRate: 44100, BitDepth: 16, Channels: 2, CompressionLevel: 8}
+	mono, lowerOrder := cfg, cfg
+	mono.Channels = 1
+	lowerOrder.CompressionLevel = 5
+	pcmBytes := genPCM(cfg, encoderBlockSize+100)
+	encode := func(enc *Encoder) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := encodeInterleaved(t.Context(), enc, &buf, cfg, pcmBytes); err != nil {
+			t.Fatalf("encodeInterleaved: %v", err)
+		}
+		return buf.Bytes()
+	}
+	want := encode(new(Encoder))
+
+	enc := new(Encoder)
+	encode(enc)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, other := range []Config{mono, lowerOrder} {
+		if err := encodeInterleaved(canceled, enc, io.Discard, other, pcmBytes); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled call: err = %v, want it to wrap context.Canceled", err)
+		}
+		if !bytes.Equal(encode(enc), want) {
+			t.Errorf("after a canceled call with %d channels at level %d: output differs from a fresh encoder's", other.Channels, other.CompressionLevel)
+		}
+	}
+}
+
 // TestEncodeInterleavedContextDone covers the exported function with a context that is
 // already done: it must pass the caller's context on, wrap the cause and leave the
 // sink untouched.
