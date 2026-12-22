@@ -39,10 +39,11 @@ func buildRamp(channels, bps, samples int) (data []byte, count int) {
 
 // sequentialEnd returns the sample count of an intact stream: one that decodes from its
 // first frame to a clean end with every frame starting where the previous one ended. ok
-// is false for any other stream, whose frame numbers say nothing about its length.
+// is false for any other stream, whose frame numbers say nothing about its length, and
+// when STREAMINFO has no max block size to turn frame numbers into positions.
 func sequentialEnd(data []byte) (end int64, ok bool) {
 	d, err := NewDecoder(bytes.NewReader(data), SkipMD5Verification())
-	if err != nil {
+	if err != nil || d.nominalBlock == 0 {
 		return 0, false
 	}
 	for {
