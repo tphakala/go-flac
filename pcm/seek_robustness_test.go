@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 	"testing"
 
 	flac "github.com/tphakala/go-flac"
 	"github.com/tphakala/go-flac/internal/bitio"
 	"github.com/tphakala/go-flac/internal/crc"
+	"github.com/tphakala/go-flac/internal/frame"
 	"github.com/tphakala/go-flac/internal/meta"
 )
 
@@ -156,7 +159,6 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 32, TotalSamples: c.total}
 			var b bytes.Buffer
-			// The largest max frame size starts the probe at its full window.
 			if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, rangeFrameSamples, rangeFrameSamples, 0, 1<<24-1)); err != nil {
 				t.Fatal(err)
 			}
@@ -174,6 +176,80 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 			if c.target == rangeFrameSamples {
 				if v := readChan0(t, dec, 1, 32); v <= maxProbeWindow {
 					t.Fatalf("first sample = %d, want the oversized residual", v)
+				}
+			}
+		})
+	}
+}
+
+// TestSeekPastDamagedFrameLargerThanWindow pins that a seek lands on the frame after a
+// damaged one when neither fits the first probe window, because STREAMINFO claims too
+// small a max frame size. The bytes read for the frames before end inside the damaged
+// one, so only a new read, with a window that grows, reaches the good frame. In those
+// bytes the damaged frame looks cut, or like no frame when its sync code is gone.
+func TestSeekPastDamagedFrameLargerThanWindow(t *testing.T) {
+	const block, damaged = 4096, 2 // level 2 block size, frame number
+	for _, name := range []string{"CRC", "sync code"} {
+		t.Run(name, func(t *testing.T) {
+			stream := encodeNoise(t, 8, 24, 4*block, false) // about 98 KB per frame
+			stream[15], stream[16], stream[17] = 0, 0, 16   // STREAMINFO max frame size
+			off := len(truncateAtFrameBoundary(t, stream, damaged))
+			if name == "CRC" {
+				off = len(truncateAtFrameBoundary(t, stream, damaged+1)) - 1
+			}
+			stream[off] ^= 1
+			landed, err := mustDecoder(t, bytes.NewReader(stream)).SeekToSample(damaged * block)
+			if want := int64(damaged+1) * block; err != nil || landed != want {
+				t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", damaged*block, landed, err, want)
+			}
+		})
+	}
+}
+
+// smallFrameStream builds an unknown-length 16-bit mono stream of frames CONSTANT frames
+// of rangeFrameSamples samples each, about 13 bytes per frame. Every sample is value.
+func smallFrameStream(t *testing.T, frames, maxFrame int, value int32) []byte {
+	t.Helper()
+	si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 16}
+	var b bytes.Buffer
+	if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, rangeFrameSamples, rangeFrameSamples, 0, maxFrame)); err != nil {
+		t.Fatal(err)
+	}
+	ch := [][]int32{slices.Repeat([]int32{value}, rangeFrameSamples)}
+	bw, ws := bitio.NewWriter(), new(frame.Workspace)
+	for num := range frames {
+		bw.Reset()
+		b.Write(frame.EncodeFrame(bw, ws, frame.Params{}, si, ch, uint64(num)))
+	}
+	return b.Bytes()
+}
+
+// TestSeekReadsSmallFramesOnce pins that the forward scan of a seek steps through the
+// bytes it has already read, instead of reading a new window for each frame it passes.
+// The first window needs both its limits: the max frame size of the first row asks for one
+// that holds only two frames, and that of the second row for one that holds the whole
+// stream, which every halving step would read to its end.
+func TestSeekReadsSmallFramesOnce(t *testing.T) {
+	for _, c := range []struct{ maxFrame, frames int }{
+		{16, 20000},
+		{1<<24 - 1, 160000},
+	} {
+		t.Run(fmt.Sprintf("max frame size %d", c.maxFrame), func(t *testing.T) {
+			stream := smallFrameStream(t, c.frames, c.maxFrame, 1)
+			src := &readCountingSeeker{Reader: bytes.NewReader(stream)}
+			dec := mustDecoder(t, src)
+			total := int64(c.frames) * rangeFrameSamples
+			for _, target := range []int64{rangeFrameSamples, total / 2, total + 1} {
+				src.reads, src.bytes = 0, 0
+				landed, err := dec.SeekToSample(target)
+				if want := min(target, total); err != nil || landed != want {
+					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, want)
+				}
+				if limit := 4 * len(stream); src.bytes > limit {
+					t.Errorf("SeekToSample(%d) read %d bytes of a %d-byte stream, want at most %d", target, src.bytes, len(stream), limit)
+				}
+				if src.reads > 16 { // it takes 2 to 7
+					t.Errorf("SeekToSample(%d) made %d reads, want at most 16", target, src.reads)
 				}
 			}
 		})

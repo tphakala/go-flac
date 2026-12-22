@@ -247,3 +247,20 @@ func TestSeekSourceLengthChanged(t *testing.T) {
 		})
 	}
 }
+
+// TestSeekReadsReplacedSource pins that a seek searches the bytes the source holds now,
+// not those an earlier seek on the same decoder read.
+func TestSeekReadsReplacedSource(t *testing.T) {
+	const target = 5 * rangeFrameSamples
+	src := bytes.NewReader(smallFrameStream(t, 10, 0, 1))
+	dec := mustDecoder(t, src)
+	for _, value := range []int32{1, 2} {
+		src.Reset(smallFrameStream(t, 10, 0, value))
+		if landed, err := dec.SeekToSample(target); err != nil || landed != target {
+			t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, target)
+		}
+		if got := readChan0(t, dec, 1, 16); got != value {
+			t.Fatalf("sample %d = %d, want %d from the current source", target, got, value)
+		}
+	}
+}
