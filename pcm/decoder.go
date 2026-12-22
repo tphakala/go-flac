@@ -356,7 +356,7 @@ const maxProbeWindow = 1 << 24 // 16 MiB
 // last good frame normally positions at the end of that frame. The seek fails instead
 // when the source ends inside a later frame, after its first two bytes, or when a
 // damaged frame whose sync code is intact directly follows the last good one. Other
-// trailing bytes, such as a tag, are ignored.
+// trailing bytes, such as a tag, are ignored unless they look like a cut frame.
 //
 // A target in an earlier, good frame still lands. Reading on from there reports a cut or
 // damaged frame when it gets to it, but missing frames read as a plain io.EOF, because a
