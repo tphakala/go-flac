@@ -527,7 +527,7 @@ func BenchmarkLPCRestoreNarrowOrder(b *testing.B) {
 }
 
 // benchRiceRes makes a residual stream with realistic small-magnitude values so
-// the cost-minimizing Rice parameter is interior to the 0..14 scan.
+// the cost-minimizing Rice parameter is interior to the 5..12 columns below.
 func benchRiceRes() []int32 {
 	res := make([]int32, benchN)
 	x := uint32(0x12345)
@@ -538,65 +538,38 @@ func benchRiceRes() []int32 {
 	return res
 }
 
-func BenchmarkRiceSums_1000(b *testing.B) {
+func BenchmarkRiceSums8_1000(b *testing.B) {
 	res := benchRiceRes()
-	sums := make([]uint64, riceParamCount)
+	total, _ := ZigzagSumMax(res)
+	var sums [8]uint64
 	b.SetBytes(benchN * 4)
 	for b.Loop() {
-		RiceSums(sums, res)
+		RiceSums8(&sums, res, 5, total)
 	}
 }
 
-func BenchmarkRiceSumsGo_1000(b *testing.B) {
+func BenchmarkRiceSums8Go_1000(b *testing.B) {
 	res := benchRiceRes()
-	sums := make([]uint64, riceParamCount)
+	var sums [8]uint64
 	b.SetBytes(benchN * 4)
 	for b.Loop() {
-		riceSumsGo(sums, res)
+		riceSums8Go(&sums, res, 5)
 	}
 }
 
-// Wide variants exercise the FLAC 5-bit range (31 columns, k=0..30): the SIMD
-// path now vectorizes all of it, where it previously fell back to scalar.
-func BenchmarkRiceSumsWide_1000(b *testing.B) {
+func BenchmarkZigzagSumMax_1000(b *testing.B) {
 	res := benchRiceRes()
-	sums := make([]uint64, riceMaxParam5+1)
 	b.SetBytes(benchN * 4)
 	for b.Loop() {
-		RiceSums(sums, res)
+		ZigzagSumMax(res)
 	}
 }
 
-func BenchmarkRiceSumsWideGo_1000(b *testing.B) {
-	res := benchRiceRes()
-	sums := make([]uint64, riceMaxParam5+1)
-	b.SetBytes(benchN * 4)
-	for b.Loop() {
-		riceSumsGo(sums, res)
-	}
-}
-
-func BenchmarkRiceBestParam_1000(b *testing.B) {
+func BenchmarkZigzagSumMaxGo_1000(b *testing.B) {
 	res := benchRiceRes()
 	b.SetBytes(benchN * 4)
 	for b.Loop() {
-		RiceBestParam(res, riceMaxParam)
-	}
-}
-
-func BenchmarkZigzagSum_1000(b *testing.B) {
-	res := benchRiceRes()
-	b.SetBytes(benchN * 4)
-	for b.Loop() {
-		ZigzagSum(res)
-	}
-}
-
-func BenchmarkZigzagSumGo_1000(b *testing.B) {
-	res := benchRiceRes()
-	b.SetBytes(benchN * 4)
-	for b.Loop() {
-		zigzagSumGo(res)
+		zigzagSumMaxGo(res)
 	}
 }
 

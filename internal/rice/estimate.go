@@ -14,12 +14,10 @@ func ZigzagSum64(res []int64) uint64 {
 
 // ZigzagSum returns the sum over j of zigzag(res[j]). zigzag maps signed
 // residuals to the unsigned magnitudes the Rice coder counts (zigzag(r) is
-// approximately 2|r|). It delegates to the SIMD-accelerated i32.ZigzagSum (AVX2
-// on amd64, NEON on arm64, pure-Go fallback otherwise), which is bit-identical to
-// the scalar Σ zigzag(res) reference, so the candidate ranking it feeds is
-// unchanged whether or not SIMD is active. Allocation-free.
+// approximately 2|r|). Allocation-free.
 func ZigzagSum(res []int32) uint64 {
-	return i32.ZigzagSum(res)
+	sum, _ := i32.ZigzagSumMax(res)
+	return sum
 }
 
 // EstimateRiceBits approximates the Rice-coded size, in bits, of n residuals

@@ -201,16 +201,7 @@ func TestFixedAbsSumsSmall(t *testing.T) {
 func TestFixedAbsSumsMatchesOracle(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 	for _, n := range []int{0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 100, 1000, 1024, 1025} {
-		src := make([]int32, n)
-		for i := range src {
-			src[i] = int32(rng.Uint32())
-		}
-		var got [5]uint64
-		FixedAbsSums(src, &got)
-		want := fixedAbsSumsOracle(src)
-		if got != want {
-			t.Fatalf("n=%d FixedAbsSums = %v, want %v", n, got, want)
-		}
+		checkFixedAbsSums(t, randResiduals(rng, n, 32))
 	}
 }
 
@@ -218,22 +209,67 @@ func TestFixedAbsSumsMatchesOracle(t *testing.T) {
 // reach ~2^35, so an int32-wrapping cascade would diverge from the reference.
 func TestFixedAbsSumsExtremes(t *testing.T) {
 	src := []int32{math.MinInt32, math.MaxInt32, math.MinInt32, math.MaxInt32, math.MinInt32, math.MaxInt32, 0, -1, 1, math.MinInt32, math.MaxInt32, 0}
-	var got [5]uint64
-	FixedAbsSums(src, &got)
-	want := fixedAbsSumsOracle(src)
+	checkFixedAbsSums(t, src)
+}
+
+// checkFixedAbsSums compares FixedAbsSums with the oracle. sums starts out as junk
+// with a guard word on either side.
+func checkFixedAbsSums(t *testing.T, src []int32) {
+	t.Helper()
+	got := [7]uint64{999, 999, 999, 999, 999, 999, 999}
+	FixedAbsSums(src, (*[5]uint64)(got[1:]))
+	want := [7]uint64{0: 999, 6: 999}
+	oracle := fixedAbsSumsOracle(src)
+	copy(want[1:], oracle[:])
 	if got != want {
-		t.Fatalf("FixedAbsSums extremes = %v, want %v", got, want)
+		t.Fatalf("n=%d: guard, sums, guard = %v, want %v", len(src), got, want)
 	}
 }
 
-// TestFixedAbsSumsOverwrites confirms sums is fully written, not accumulated into.
+// TestFixedAbsSumsOverwrites confirms sums is fully written, not accumulated into,
+// for one length below the SIMD kernels' minimum and one above it.
 func TestFixedAbsSumsOverwrites(t *testing.T) {
-	src := []int32{1, 2, 3, 4, 5, 6, 7, 8, 9}
-	got := [5]uint64{999, 999, 999, 999, 999}
-	FixedAbsSums(src, &got)
-	want := fixedAbsSumsOracle(src)
-	if got != want {
-		t.Fatalf("FixedAbsSums did not overwrite: %v, want %v", got, want)
+	src := make([]int32, 20)
+	for i := range src {
+		src[i] = int32(i + 1)
+	}
+	checkFixedAbsSums(t, src[:9])
+	checkFixedAbsSums(t, src)
+}
+
+// TestFixedAbsSumsInRange covers the 32-bit-lane kernels, which only handle
+// samples below 2^25: every split into blocks of 8, eight blocks (the most the
+// AVX2 kernel adds up before widening) and one more, and scalar tails.
+func TestFixedAbsSumsInRange(t *testing.T) {
+	rng := rand.New(rand.NewSource(12))
+	for _, n := range []int{16, 17, 20, 23, 24, 31, 33, 68, 69, 100, 1000, 1024, 1025} {
+		checkFixedAbsSums(t, randResiduals(rng, n, 25))
+	}
+}
+
+// TestFixedAbsSumsBoundary checks the limit of the 32-bit lanes. Alternating signs
+// make the 4th difference 16 times the magnitude, so eight vectors add up to
+// 2^32-128 in each lane at 2^25-1 and wrap to 0 at 2^25; 76 samples make nine
+// vectors. A single MinInt32 has to be noticed wherever it is: in the warm-up, in
+// any of the AVX2 kernel's rounds of eight vectors, or in the tail. The other
+// samples are 1 so that every sum it enters leaves the int32 range, the 4th
+// difference that src[0] is part of included.
+func TestFixedAbsSumsBoundary(t *testing.T) {
+	for _, m := range []int32{1<<25 - 1, 1 << 25} {
+		src := make([]int32, 76)
+		for i := range src {
+			src[i] = m
+			m = -m
+		}
+		checkFixedAbsSums(t, src)
+	}
+	src := make([]int32, 145) // 4 warm-up samples, 8+8+1 vectors, 5 in the tail
+	for i := range src {
+		for j := range src {
+			src[j] = 1
+		}
+		src[i] = math.MinInt32
+		checkFixedAbsSums(t, src)
 	}
 }
 

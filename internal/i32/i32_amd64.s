@@ -662,13 +662,13 @@ lpcenc_warmup:
     VPSLLQ   $63, Y10, Y7            // bias = 0x8000000000000000 per qword
     VPSRLQ   $32, Y10, Y6            // mask = 0x00000000FFFFFFFF per qword
     MOVQ shift+72(FP), AX
-    MOVQ AX, X8
+    VMOVQ AX, X8
     VPBROADCASTQ X8, Y8              // count vector (shift per qword)
     MOVQ $63, CX
     SUBQ AX, CX                      // CX = 63 - shift
     MOVQ $1, AX
     SHLQ CX, AX                      // AX = 1 << (63 - shift)
-    MOVQ AX, X9
+    VMOVQ AX, X9
     VPBROADCASTQ X9, Y9              // offset vector
 
 lpcenc_block:
@@ -849,555 +849,94 @@ lpcdec_reduce:
     VZEROUPPER
     RET
 
-// func riceSumsAVX2(sums []uint64, res []int32)
-// Rice per-parameter unary-bit sums, sums[k] = Σ_i (zigzag(res[i]) >> k) for
-// k = 0..14 (the fixed FLAC 4-bit range; the dispatch guarantees len(sums)==15).
-//
-// Each residual is folded to its unsigned Rice symbol with
-// zigzag(r) = (r<<1) ^ (r>>31) (VPSLLD / VPSRAD / VPXOR), then zero-extended to
-// int64 (VPMOVZXDQ on the low and high 128-bit halves) so the per-k right shifts
-// and the running totals never overflow. The 15 sums need more 64-bit
-// accumulators than the 16 YMM registers allow in one pass, so the data is swept
-// twice: group A computes k=0..7, group B k=8..14. Within a sweep the widened
-// symbols are halved progressively (u>>k is u>>(k-1) shifted once more, exact for
-// the logical VPSRLQ), accumulating into one int64x4 register per k. After each
-// sweep every accumulator's four lanes are folded to a scalar and stored. The
-// (n mod 8) trailing residuals are then added to all 15 sums with a scalar
-// progressive-halving tail. The dispatch gates len(res) >= 8 (>=1 full block).
-TEXT ·riceSumsAVX2(SB), NOSPLIT, $0-48
-    MOVQ sums_base+0(FP), DI
-    MOVQ res_base+24(FP), R8
-    MOVQ res_len+32(FP), CX          // n
-    MOVQ CX, R9
-    SHRQ $3, R9                      // R9 = full 8-element blocks (>=1)
-
-    // ---- group A: k = 0..7 (accumulators Y8..Y15) ----
-    VPXOR Y8, Y8, Y8
-    VPXOR Y9, Y9, Y9
-    VPXOR Y10, Y10, Y10
-    VPXOR Y11, Y11, Y11
-    VPXOR Y12, Y12, Y12
-    VPXOR Y13, Y13, Y13
-    VPXOR Y14, Y14, Y14
-    VPXOR Y15, Y15, Y15
-    MOVQ R8, SI                      // working res ptr
-    MOVQ R9, AX                      // block counter
-riceA_loop:
-    VMOVDQU (SI), Y0                 // v = res[i..i+7]
-    VPSLLD  $1, Y0, Y1               // r<<1
-    VPSRAD  $31, Y0, Y2              // r>>31 (arithmetic)
-    VPXOR   Y2, Y1, Y1               // u = zigzag(r) (int32x8, as uint32)
-    VPMOVZXDQ X1, Y2                 // ulo = zero-extend lanes 0..3 -> int64x4
-    VEXTRACTI128 $1, Y1, X3          // high 128 of u (lanes 4..7)
-    VPMOVZXDQ X3, Y3                 // uhi = zero-extend lanes 4..7 -> int64x4
-    VPADDQ Y2, Y8, Y8               // k=0
-    VPADDQ Y3, Y8, Y8
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y9, Y9               // k=1
-    VPADDQ Y3, Y9, Y9
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y10, Y10            // k=2
-    VPADDQ Y3, Y10, Y10
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y11, Y11            // k=3
-    VPADDQ Y3, Y11, Y11
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y12, Y12            // k=4
-    VPADDQ Y3, Y12, Y12
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y13, Y13            // k=5
-    VPADDQ Y3, Y13, Y13
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y14, Y14            // k=6
-    VPADDQ Y3, Y14, Y14
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y15, Y15            // k=7
-    VPADDQ Y3, Y15, Y15
-    ADDQ $32, SI
-    DECQ AX
-    JNZ  riceA_loop
-
-    // fold each int64x4 accumulator to a scalar and store sums[0..7]
-    VEXTRACTI128 $1, Y8, X0
-    VPADDQ X0, X8, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 0(DI)
-    VEXTRACTI128 $1, Y9, X0
-    VPADDQ X0, X9, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 8(DI)
-    VEXTRACTI128 $1, Y10, X0
-    VPADDQ X0, X10, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 16(DI)
-    VEXTRACTI128 $1, Y11, X0
-    VPADDQ X0, X11, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 24(DI)
-    VEXTRACTI128 $1, Y12, X0
-    VPADDQ X0, X12, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 32(DI)
-    VEXTRACTI128 $1, Y13, X0
-    VPADDQ X0, X13, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 40(DI)
-    VEXTRACTI128 $1, Y14, X0
-    VPADDQ X0, X14, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 48(DI)
-    VEXTRACTI128 $1, Y15, X0
-    VPADDQ X0, X15, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 56(DI)
-
-    // ---- group B: k = 8..14 (accumulators Y8..Y14) ----
-    VPXOR Y8, Y8, Y8
-    VPXOR Y9, Y9, Y9
-    VPXOR Y10, Y10, Y10
-    VPXOR Y11, Y11, Y11
-    VPXOR Y12, Y12, Y12
-    VPXOR Y13, Y13, Y13
-    VPXOR Y14, Y14, Y14
-    MOVQ R8, SI
-    MOVQ R9, AX
-riceB_loop:
+// func zigzagSumMaxAVX2(res []int32) (sum uint64, maxU uint32)
+// Sum and unsigned maximum of the zigzag fold u = (r<<1) ^ (r>>31) over res. The
+// even and the odd 32-bit lanes of u are zero-extended apart and summed in two
+// int64x4 accumulators, so the sum cannot wrap; VPMAXUD keeps the maximum. The
+// (n mod 8) trailing residuals are folded in with a scalar tail. The dispatch
+// gates len(res) >= 8 (>=1 full block).
+TEXT ·zigzagSumMaxAVX2(SB), NOSPLIT, $0-36
+    MOVQ res_base+0(FP), SI
+    MOVQ res_len+8(FP), CX
+    VPXOR Y7, Y7, Y7                 // zero, blended over the odd lanes
+    VPXOR Y8, Y8, Y8                 // sum of the odd lanes
+    VPXOR Y9, Y9, Y9                 // sum of the even lanes
+    VPXOR Y10, Y10, Y10              // lanewise max
+    MOVQ CX, BX
+    SHRQ $3, BX                      // BX = full 8-element blocks (>=1)
+zzsm_loop:
     VMOVDQU (SI), Y0
-    VPSLLD  $1, Y0, Y1
-    VPSRAD  $31, Y0, Y2
-    VPXOR   Y2, Y1, Y1               // u = zigzag(r)
-    VPMOVZXDQ X1, Y2                 // ulo
-    VEXTRACTI128 $1, Y1, X3
-    VPMOVZXDQ X3, Y3                 // uhi
-    VPSRLQ $8, Y2, Y2               // start at k=8
-    VPSRLQ $8, Y3, Y3
-    VPADDQ Y2, Y8, Y8              // k=8
-    VPADDQ Y3, Y8, Y8
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y9, Y9             // k=9
-    VPADDQ Y3, Y9, Y9
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y10, Y10          // k=10
-    VPADDQ Y3, Y10, Y10
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y11, Y11          // k=11
-    VPADDQ Y3, Y11, Y11
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y12, Y12          // k=12
-    VPADDQ Y3, Y12, Y12
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y13, Y13          // k=13
-    VPADDQ Y3, Y13, Y13
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y14, Y14          // k=14
-    VPADDQ Y3, Y14, Y14
-    ADDQ $32, SI
-    DECQ AX
-    JNZ  riceB_loop
-
-    VEXTRACTI128 $1, Y8, X0
-    VPADDQ X0, X8, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 64(DI)
-    VEXTRACTI128 $1, Y9, X0
-    VPADDQ X0, X9, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 72(DI)
-    VEXTRACTI128 $1, Y10, X0
-    VPADDQ X0, X10, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 80(DI)
-    VEXTRACTI128 $1, Y11, X0
-    VPADDQ X0, X11, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 88(DI)
-    VEXTRACTI128 $1, Y12, X0
-    VPADDQ X0, X12, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 96(DI)
-    VEXTRACTI128 $1, Y13, X0
-    VPADDQ X0, X13, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 104(DI)
-    VEXTRACTI128 $1, Y14, X0
-    VPADDQ X0, X14, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 112(DI)
-
-    // ---- scalar tail: (n mod 8) residuals, add to all 15 sums ----
-    MOVQ CX, AX
-    ANDQ $7, AX                      // tail count
-    JZ   rice_done
-    MOVQ R9, DX
-    SHLQ $5, DX                      // fullBlocks * 32 bytes
-    ADDQ R8, DX                      // tail ptr = &res[fullBlocks*8]
-rice_tail:
-    MOVL (DX), BX                    // r (zero-extended into RBX)
-    MOVL BX, R10
-    SHLL $1, BX                      // r<<1
-    SARL $31, R10                    // r>>31 (arithmetic)
-    XORL R10, BX                     // BX = zigzag(r), RBX zero-extended
-    MOVQ BX, R10                     // cur = u
-    ADDQ R10, 0(DI)
-    SHRQ $1, R10
-    ADDQ R10, 8(DI)
-    SHRQ $1, R10
-    ADDQ R10, 16(DI)
-    SHRQ $1, R10
-    ADDQ R10, 24(DI)
-    SHRQ $1, R10
-    ADDQ R10, 32(DI)
-    SHRQ $1, R10
-    ADDQ R10, 40(DI)
-    SHRQ $1, R10
-    ADDQ R10, 48(DI)
-    SHRQ $1, R10
-    ADDQ R10, 56(DI)
-    SHRQ $1, R10
-    ADDQ R10, 64(DI)
-    SHRQ $1, R10
-    ADDQ R10, 72(DI)
-    SHRQ $1, R10
-    ADDQ R10, 80(DI)
-    SHRQ $1, R10
-    ADDQ R10, 88(DI)
-    SHRQ $1, R10
-    ADDQ R10, 96(DI)
-    SHRQ $1, R10
-    ADDQ R10, 104(DI)
-    SHRQ $1, R10
-    ADDQ R10, 112(DI)
-    ADDQ $4, DX
-    DECQ AX
-    JNZ  rice_tail
-
-rice_done:
-    VZEROUPPER
-    RET
-
-// func zigzagSumAVX2(res []int32) uint64
-// Returns Σ_i zigzag(res[i]) where zigzag(r) = (r<<1) ^ (r>>31), the k=0 column
-// of riceSumsAVX2 exposed on its own. Each 8-int32 block is folded
-// (VPSLLD / VPSRAD / VPXOR), zero-extended to int64 (VPMOVZXDQ on each 128-bit
-// half) and added into two int64x4 accumulators (the low and high lanes form
-// independent chains for ILP). After the loop the two accumulators are combined
-// and the four lanes folded to a scalar; the (n mod 8) trailing residuals are
-// then folded in with a scalar tail. The dispatch gates len(res) >= 8.
-TEXT ·zigzagSumAVX2(SB), NOSPLIT, $0-32
-    MOVQ res_base+0(FP), R8
-    MOVQ res_len+8(FP), CX           // n
-    MOVQ CX, R9
-    SHRQ $3, R9                      // R9 = full 8-element blocks (>=1)
-    VPXOR Y8, Y8, Y8                 // acc for lanes 0..3
-    VPXOR Y9, Y9, Y9                 // acc for lanes 4..7
-    MOVQ R8, SI                      // working res ptr
-    MOVQ R9, AX                      // block counter
-zzsum_loop:
-    VMOVDQU (SI), Y0                 // v = res[i..i+7]
-    VPSLLD  $1, Y0, Y1               // r<<1
-    VPSRAD  $31, Y0, Y2              // r>>31 (arithmetic)
-    VPXOR   Y2, Y1, Y1               // u = zigzag(r) (int32x8, as uint32)
-    VPMOVZXDQ X1, Y2                 // zero-extend lanes 0..3 -> int64x4
-    VEXTRACTI128 $1, Y1, X3          // high 128 of u (lanes 4..7)
-    VPMOVZXDQ X3, Y3                 // zero-extend lanes 4..7 -> int64x4
+    VPADDD Y0, Y0, Y1                // r << 1
+    VPSRAD $31, Y0, Y0               // r >> 31
+    VPXOR  Y0, Y1, Y1                // u
+    VPMAXUD Y1, Y10, Y10
+    VPSRLQ $32, Y1, Y2               // odd lanes
+    VPBLENDD $0xAA, Y7, Y1, Y1       // even lanes
     VPADDQ Y2, Y8, Y8
-    VPADDQ Y3, Y9, Y9
+    VPADDQ Y1, Y9, Y9
     ADDQ $32, SI
-    DECQ AX
-    JNZ  zzsum_loop
+    DECQ BX
+    JNZ  zzsm_loop
 
-    // combine the two accumulators, then fold the four int64 lanes to a scalar
     VPADDQ Y9, Y8, Y8
     VEXTRACTI128 $1, Y8, X0
     VPADDQ X0, X8, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX                      // AX = sum over all full blocks
-
-    // scalar tail: (n mod 8) residuals
-    MOVQ CX, BX
-    ANDQ $7, BX                      // tail count
-    JZ   zzsum_done
-    MOVQ R9, DX
-    SHLQ $5, DX                      // fullBlocks * 32 bytes
-    ADDQ R8, DX                      // tail ptr = &res[fullBlocks*8]
-zzsum_tail:
-    MOVL (DX), R10                   // r (zero-extended into R10)
+    VPSHUFD $0xEE, X0, X1
+    VPADDQ X1, X0, X0
+    VMOVQ X0, AX                     // AX = sum
+    VEXTRACTI128 $1, Y10, X0
+    VPMAXUD X0, X10, X0
+    VPSHUFD $0xEE, X0, X1
+    VPMAXUD X1, X0, X0
+    VPSHUFD $0x55, X0, X1
+    VPMAXUD X1, X0, X0
+    VMOVD X0, DX                     // EDX = max
+    ANDQ $7, CX
+    JZ   zzsm_done
+zzsm_tail:
+    MOVL (SI), R10
     MOVL R10, R11
-    SHLL $1, R10                     // r<<1
-    SARL $31, R11                    // r>>31 (arithmetic)
-    XORL R11, R10                    // R10 = zigzag(r), zero-extended
+    SHLL $1, R10
+    SARL $31, R11
+    XORL R11, R10                    // u, zero-extended to 64 bits
     ADDQ R10, AX
-    ADDQ $4, DX
-    DECQ BX
-    JNZ  zzsum_tail
-
-zzsum_done:
-    MOVQ AX, ret+24(FP)
-    VZEROUPPER
-    RET
-
-// func fixedAbsSumsAVX2(src []int32, sums *[5]uint64)
-// Five fixed-predictor residual abs-sums in one pass:
-//
-//	sums[order] = Σ_{i>=order} |e_order[i]|   for order in 0..4
-//
-// where e_order is the order-th forward finite difference of src, computed in
-// int64 (a 4th difference of int32 samples reaches ~2^35, beyond int32). The
-// first 4 warm-up samples (where the higher orders are not yet active) are done
-// with a scalar p-recurrence prologue that matches the reference's masking. From
-// index 4 the differences are well-defined for every order, so the vector body
-// reads five overlapping sign-extending windows (VPMOVSXDQ at byte offsets
-// 0,-4,-8,-12,-16 around &src[i]) and forms e0..e4 with a triangular subtract
-// cascade (each level differences the one above it). int64 abs is built as
-// (x XOR m) - m with m = (0 > x) from VPCMPGTQ. The four lanes of each of the
-// five accumulators are folded and added into sums after the loop; the (n-4) mod
-// 4 trailing samples use a scalar windowed cascade. The dispatch gates
-// len(src) >= 8 so the prologue's 4 samples and >=1 vector block always exist.
-TEXT ·fixedAbsSumsAVX2(SB), NOSPLIT, $0-32
-    MOVQ src_base+0(FP), R8
-    MOVQ src_len+8(FP), CX           // n
-    MOVQ sums+24(FP), DI
-
-    // zero the five sums (the body/tail accumulate into memory via RMW)
-    XORQ AX, AX
-    MOVQ AX, 0(DI)
-    MOVQ AX, 8(DI)
-    MOVQ AX, 16(DI)
-    MOVQ AX, 24(DI)
-    MOVQ AX, 32(DI)
-
-    // ---- prologue: i = 0,1,2,3 (scalar p-recurrence; n>=8 so all four exist) ----
-    // p1..p4 = R9,R10,R11 (p4 never needed: e4 is inactive for i<4). DX = abs mask.
-
-    // i=0: e0=src[0]; s0+=|e0|; p1=e0
-    MOVLQSX 0(R8), AX
-    MOVQ AX, R9                      // p1 = e0
-    MOVQ AX, BX
-    MOVQ BX, DX; SARQ $63, DX; XORQ DX, BX; SUBQ DX, BX
-    ADDQ BX, 0(DI)
-
-    // i=1: e0=src[1]; e1=e0-p1; s0,s1; p1=e0; p2=e1
-    MOVLQSX 4(R8), AX
-    MOVQ AX, BX; SUBQ R9, BX         // e1
-    MOVQ AX, R9                      // p1 = e0
-    MOVQ BX, R10                     // p2 = e1
-    MOVQ AX, DX; SARQ $63, DX; XORQ DX, AX; SUBQ DX, AX; ADDQ AX, 0(DI)
-    MOVQ BX, DX; SARQ $63, DX; XORQ DX, BX; SUBQ DX, BX; ADDQ BX, 8(DI)
-
-    // i=2: e0=src[2]; e1=e0-p1; e2=e1-p2; s0,s1,s2; p1,p2,p3
-    MOVLQSX 8(R8), AX
-    MOVQ AX, BX; SUBQ R9, BX         // e1
-    MOVQ BX, SI; SUBQ R10, SI        // e2
-    MOVQ SI, R11                     // p3 = e2
-    MOVQ BX, R10                     // p2 = e1
-    MOVQ AX, R9                      // p1 = e0
-    MOVQ AX, DX; SARQ $63, DX; XORQ DX, AX; SUBQ DX, AX; ADDQ AX, 0(DI)
-    MOVQ BX, DX; SARQ $63, DX; XORQ DX, BX; SUBQ DX, BX; ADDQ BX, 8(DI)
-    MOVQ SI, DX; SARQ $63, DX; XORQ DX, SI; SUBQ DX, SI; ADDQ SI, 16(DI)
-
-    // i=3: e0=src[3]; e1; e2; e3; s0,s1,s2,s3 (p's discarded after)
-    MOVLQSX 12(R8), AX
-    MOVQ AX, BX; SUBQ R9, BX         // e1
-    MOVQ BX, SI; SUBQ R10, SI        // e2
-    MOVQ SI, R13; SUBQ R11, R13      // e3
-    MOVQ AX, DX; SARQ $63, DX; XORQ DX, AX; SUBQ DX, AX; ADDQ AX, 0(DI)
-    MOVQ BX, DX; SARQ $63, DX; XORQ DX, BX; SUBQ DX, BX; ADDQ BX, 8(DI)
-    MOVQ SI, DX; SARQ $63, DX; XORQ DX, SI; SUBQ DX, SI; ADDQ SI, 16(DI)
-    MOVQ R13, DX; SARQ $63, DX; XORQ DX, R13; SUBQ DX, R13; ADDQ R13, 24(DI)
-
-    // ---- vector body: nBlocks = (n-4)/4 blocks of 4 lanes from i=4 ----
-    MOVQ CX, AX
-    SUBQ $4, AX
-    SHRQ $2, AX                      // nBlocks (>=1 since n>=8)
-    LEAQ 16(R8), SI                  // window base = &src[4]
-    VPXOR Y10, Y10, Y10              // zero (abs compare source)
-    VPXOR Y11, Y11, Y11              // s0
-    VPXOR Y12, Y12, Y12              // s1
-    VPXOR Y13, Y13, Y13              // s2
-    VPXOR Y14, Y14, Y14              // s3
-    VPXOR Y15, Y15, Y15              // s4
-    MOVQ AX, R9                      // block counter
-fas_body:
-    VPMOVSXDQ   (SI), Y0             // a0 = src[i..i+3]
-    VPMOVSXDQ  -4(SI), Y1            // a1
-    VPMOVSXDQ  -8(SI), Y2            // a2
-    VPMOVSXDQ -12(SI), Y3            // a3
-    VPMOVSXDQ -16(SI), Y4            // a4
-    // order 0: e0 = a0
-    VPCMPGTQ Y0, Y10, Y5             // mask = (0 > a0)
-    VPXOR Y5, Y0, Y6
-    VPSUBQ Y5, Y6, Y6                // |e0|
-    VPADDQ Y6, Y11, Y11
-    // level 1: b0=a0-a1, b1=a1-a2, b2=a2-a3, b3=a3-a4  (b0 = e1)
-    VPSUBQ Y1, Y0, Y5
-    VPSUBQ Y2, Y1, Y6
-    VPSUBQ Y3, Y2, Y7
-    VPSUBQ Y4, Y3, Y8
-    VPCMPGTQ Y5, Y10, Y0             // mask(b0)
-    VPXOR Y0, Y5, Y9
-    VPSUBQ Y0, Y9, Y9                // |e1|
-    VPADDQ Y9, Y12, Y12
-    // level 2: c0=b0-b1, c1=b1-b2, c2=b2-b3  (c0 = e2)
-    VPSUBQ Y6, Y5, Y0
-    VPSUBQ Y7, Y6, Y1
-    VPSUBQ Y8, Y7, Y2
-    VPCMPGTQ Y0, Y10, Y3             // mask(c0)
-    VPXOR Y3, Y0, Y4
-    VPSUBQ Y3, Y4, Y4                // |e2|
-    VPADDQ Y4, Y13, Y13
-    // level 3: d0=c0-c1, d1=c1-c2  (d0 = e3)
-    VPSUBQ Y1, Y0, Y5
-    VPSUBQ Y2, Y1, Y6
-    VPCMPGTQ Y5, Y10, Y7             // mask(d0)
-    VPXOR Y7, Y5, Y8
-    VPSUBQ Y7, Y8, Y8                // |e3|
-    VPADDQ Y8, Y14, Y14
-    // level 4: e4 = d0 - d1
-    VPSUBQ Y6, Y5, Y0
-    VPCMPGTQ Y0, Y10, Y1             // mask(e4)
-    VPXOR Y1, Y0, Y2
-    VPSUBQ Y1, Y2, Y2                // |e4|
-    VPADDQ Y2, Y15, Y15
-    ADDQ $16, SI
-    DECQ R9
-    JNZ  fas_body
-
-    // fold each accumulator's 4 lanes and add into sums[order]
-    VEXTRACTI128 $1, Y11, X0
-    VPADDQ X0, X11, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    ADDQ AX, 0(DI)
-    VEXTRACTI128 $1, Y12, X0
-    VPADDQ X0, X12, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    ADDQ AX, 8(DI)
-    VEXTRACTI128 $1, Y13, X0
-    VPADDQ X0, X13, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    ADDQ AX, 16(DI)
-    VEXTRACTI128 $1, Y14, X0
-    VPADDQ X0, X14, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    ADDQ AX, 24(DI)
-    VEXTRACTI128 $1, Y15, X0
-    VPADDQ X0, X15, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    ADDQ AX, 32(DI)
-
-    // ---- scalar tail: (n-4) mod 4 samples from i=bodyEnd, all orders active ----
-    MOVQ CX, AX
-    SUBQ $4, AX
-    ANDQ $3, AX                      // tail count
-    JZ   fas_done
-    MOVQ AX, R9                      // tail counter (SI already = &src[bodyEnd])
-fas_tail:
-    MOVLQSX   0(SI), AX              // a0
-    MOVLQSX  -4(SI), BX              // a1
-    MOVLQSX  -8(SI), DX              // a2
-    MOVLQSX -12(SI), R10            // a3
-    MOVLQSX -16(SI), R11            // a4
-    // e0 = a0
-    MOVQ AX, R12
-    MOVQ R12, R13; SARQ $63, R13; XORQ R13, R12; SUBQ R13, R12; ADDQ R12, 0(DI)
-    // e1 = a0 - a1
-    MOVQ AX, R12; SUBQ BX, R12
-    MOVQ R12, R13; SARQ $63, R13; XORQ R13, R12; SUBQ R13, R12; ADDQ R12, 8(DI)
-    // e2 = a0 - 2a1 + a2
-    MOVQ AX, R12; ADDQ DX, R12; SUBQ BX, R12; SUBQ BX, R12
-    MOVQ R12, R13; SARQ $63, R13; XORQ R13, R12; SUBQ R13, R12; ADDQ R12, 16(DI)
-    // e3 = (a0 - a3) + 3*(a2 - a1)
-    MOVQ DX, R12; SUBQ BX, R12       // a2 - a1
-    LEAQ (R12)(R12*2), R12           // 3*(a2-a1)
-    ADDQ AX, R12; SUBQ R10, R12      // + a0 - a3
-    MOVQ R12, R13; SARQ $63, R13; XORQ R13, R12; SUBQ R13, R12; ADDQ R12, 24(DI)
-    // e4 = (a0 + a4) + 6*a2 - 4*(a1 + a3)
-    MOVQ AX, R12; ADDQ R11, R12      // a0 + a4
-    MOVQ DX, CX; SHLQ $1, CX         // 2*a2     (CX free in tail; n no longer needed)
-    MOVQ DX, R13; SHLQ $2, R13       // 4*a2
-    ADDQ R13, CX                     // 6*a2
-    ADDQ CX, R12
-    MOVQ BX, CX; ADDQ R10, CX        // a1 + a3
-    SHLQ $2, CX                      // 4*(a1+a3)
-    SUBQ CX, R12                     // e4
-    MOVQ R12, R13; SARQ $63, R13; XORQ R13, R12; SUBQ R13, R12; ADDQ R12, 32(DI)
+    CMPL R10, DX
+    CMOVLHI R10, DX                  // unsigned max
     ADDQ $4, SI
-    DECQ R9
-    JNZ  fas_tail
+    DECQ CX
+    JNZ  zzsm_tail
 
-fas_done:
+zzsm_done:
+    MOVQ AX, sum+24(FP)
+    MOVL DX, maxU+32(FP)
     VZEROUPPER
     RET
 
-// func riceSumsHighAVX2(sums []uint64, res []int32)
-// The upper half of the FLAC 5-bit Rice sweep: sums[j] = Σ_i (zigzag(res[i]) >>
-// (15+j)) for j = 0..15 (columns k=15..30; the dispatch guarantees len(sums)==16).
-// Identical in shape to riceSumsAVX2's group B, but pre-shifted to start at k=15:
-// group 1 covers k=15..22, group 2 k=23..30, each progressively halving one
-// int64x4 accumulator per column. The (n mod 8) trailing residuals are added to
-// all 16 columns with a scalar progressive-halving tail starting at >>15. The
-// dispatch gates len(res) >= 8.
-TEXT ·riceSumsHighAVX2(SB), NOSPLIT, $0-48
-    MOVQ sums_base+0(FP), DI
-    MOVQ res_base+24(FP), R8
-    MOVQ res_len+32(FP), CX          // n
-    MOVQ CX, R9
-    SHRQ $3, R9                      // full 8-element blocks (>=1)
+// riceTailMask is eight all-ones words followed by eight zero words. Loading 8
+// words at riceTailMask+32-4*t gives a VPMASKMOVD mask for t elements.
+DATA riceTailMask<>+0(SB)/8, $0xffffffffffffffff
+DATA riceTailMask<>+8(SB)/8, $0xffffffffffffffff
+DATA riceTailMask<>+16(SB)/8, $0xffffffffffffffff
+DATA riceTailMask<>+24(SB)/8, $0xffffffffffffffff
+DATA riceTailMask<>+32(SB)/8, $0
+DATA riceTailMask<>+40(SB)/8, $0
+DATA riceTailMask<>+48(SB)/8, $0
+DATA riceTailMask<>+56(SB)/8, $0
+GLOBL riceTailMask<>(SB), RODATA|NOPTR, $64
 
-    // ---- group 1: k = 15..22 (accumulators Y8..Y15) ----
+// func riceSums8AVX2(sums *[8]uint64, res []int32, kLo uint)
+// Eight adjacent columns of the Rice cost table, sums[j] = sum of
+// zigzag(res[i]) >> (kLo+j). Each column adds up in the eight 32-bit lanes of one
+// register (Y8..Y15), so every column total must be below 2^32; RiceSums8 checks
+// that. The trailing (n mod 8) residuals take one more pass through the loop body
+// behind a masked load, which reads nothing past res and leaves zeros in the
+// other lanes. Works for any length, 0 included.
+TEXT ·riceSums8AVX2(SB), NOSPLIT, $0-40
+    MOVQ sums+0(FP), DI
+    MOVQ res_base+8(FP), SI
+    MOVQ res_len+16(FP), CX
+    MOVQ kLo+32(FP), AX
+    VMOVQ AX, X7                     // shift count
     VPXOR Y8, Y8, Y8
     VPXOR Y9, Y9, Y9
     VPXOR Y10, Y10, Y10
@@ -1406,256 +945,181 @@ TEXT ·riceSumsHighAVX2(SB), NOSPLIT, $0-48
     VPXOR Y13, Y13, Y13
     VPXOR Y14, Y14, Y14
     VPXOR Y15, Y15, Y15
-    MOVQ R8, SI
-    MOVQ R9, AX
-riceHi1_loop:
+    MOVQ CX, BX
+    SHRQ $3, BX                      // BX = full 8-element blocks
+    JZ   rice8_tail
+rice8_loop:
     VMOVDQU (SI), Y0
-    VPSLLD  $1, Y0, Y1
-    VPSRAD  $31, Y0, Y2
-    VPXOR   Y2, Y1, Y1               // u = zigzag(r)
-    VPMOVZXDQ X1, Y2                 // ulo
-    VEXTRACTI128 $1, Y1, X3
-    VPMOVZXDQ X3, Y3                 // uhi
-    VPSRLQ $15, Y2, Y2              // start at k=15
-    VPSRLQ $15, Y3, Y3
-    VPADDQ Y2, Y8, Y8              // k=15
-    VPADDQ Y3, Y8, Y8
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y9, Y9             // k=16
-    VPADDQ Y3, Y9, Y9
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y10, Y10          // k=17
-    VPADDQ Y3, Y10, Y10
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y11, Y11          // k=18
-    VPADDQ Y3, Y11, Y11
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y12, Y12          // k=19
-    VPADDQ Y3, Y12, Y12
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y13, Y13          // k=20
-    VPADDQ Y3, Y13, Y13
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y14, Y14          // k=21
-    VPADDQ Y3, Y14, Y14
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y15, Y15          // k=22
-    VPADDQ Y3, Y15, Y15
+rice8_block:
+    VPADDD Y0, Y0, Y1                // r << 1
+    VPSRAD $31, Y0, Y0               // r >> 31
+    VPXOR  Y0, Y1, Y1                // zigzag
+    VPSRLD X7, Y1, Y1                // u = zigzag >> kLo
+    VPADDD Y1, Y8, Y8
+    VPSRLD $1, Y1, Y2
+    VPADDD Y2, Y9, Y9
+    VPSRLD $2, Y1, Y3
+    VPADDD Y3, Y10, Y10
+    VPSRLD $3, Y1, Y4
+    VPADDD Y4, Y11, Y11
+    VPSRLD $4, Y1, Y5
+    VPADDD Y5, Y12, Y12
+    VPSRLD $5, Y1, Y2
+    VPADDD Y2, Y13, Y13
+    VPSRLD $6, Y1, Y3
+    VPADDD Y3, Y14, Y14
+    VPSRLD $7, Y1, Y4
+    VPADDD Y4, Y15, Y15
     ADDQ $32, SI
-    DECQ AX
-    JNZ  riceHi1_loop
+    DECQ BX
+    JNZ  rice8_loop
 
-    VEXTRACTI128 $1, Y8, X0
-    VPADDQ X0, X8, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 0(DI)
-    VEXTRACTI128 $1, Y9, X0
-    VPADDQ X0, X9, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 8(DI)
-    VEXTRACTI128 $1, Y10, X0
-    VPADDQ X0, X10, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 16(DI)
-    VEXTRACTI128 $1, Y11, X0
-    VPADDQ X0, X11, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 24(DI)
-    VEXTRACTI128 $1, Y12, X0
-    VPADDQ X0, X12, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 32(DI)
-    VEXTRACTI128 $1, Y13, X0
-    VPADDQ X0, X13, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 40(DI)
-    VEXTRACTI128 $1, Y14, X0
-    VPADDQ X0, X14, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 48(DI)
-    VEXTRACTI128 $1, Y15, X0
-    VPADDQ X0, X15, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 56(DI)
+rice8_tail:
+    ANDQ $7, CX                      // CX = trailing residuals, 0 on the second visit
+    JZ   rice8_fold
+    LEAQ riceTailMask<>+32(SB), BX
+    SHLQ $2, CX
+    SUBQ CX, BX
+    VMOVDQU (BX), Y6
+    VPMASKMOVD (SI), Y6, Y0
+    XORL CX, CX
+    MOVL $1, BX
+    JMP  rice8_block
 
-    // ---- group 2: k = 23..30 (accumulators Y8..Y15) ----
-    VPXOR Y8, Y8, Y8
-    VPXOR Y9, Y9, Y9
-    VPXOR Y10, Y10, Y10
+    // Add up the eight lanes of each column and widen the totals.
+rice8_fold:
+    VPHADDD Y9, Y8, Y0
+    VPHADDD Y11, Y10, Y1
+    VPHADDD Y13, Y12, Y2
+    VPHADDD Y15, Y14, Y3
+    VPHADDD Y1, Y0, Y0               // columns 0..3, once per 128-bit half
+    VPHADDD Y3, Y2, Y2               // columns 4..7, once per 128-bit half
+    VPERM2I128 $0x20, Y2, Y0, Y4
+    VPERM2I128 $0x31, Y2, Y0, Y5
+    VPADDD Y5, Y4, Y4                // columns 0..7
+    VEXTRACTI128 $1, Y4, X5
+    VPMOVZXDQ X4, Y4
+    VPMOVZXDQ X5, Y5
+    VMOVDQU Y4, (DI)
+    VMOVDQU Y5, 32(DI)
+    VZEROUPPER
+    RET
+
+// func fixedAbsSums32AVX2(src []int32, sums *[5]uint64) (orAbs uint32)
+// Absolute sums of the finite differences of orders 0..4 over src[4:], in 32-bit
+// lanes. src[0..3] is only read as history; FixedAbsSums adds those samples, the
+// tail, and the check on orAbs. len(src)-4 must be a multiple of 8 and at least 8.
+//
+// orAbs is the OR of |src[i]| for i >= 4, so it is at least 1<<25 exactly when
+// some such |src[i]| is. Below that bound nothing here wraps: a 4th difference is
+// at most 16*(2^25-1), and eight of them, the most a lane adds up before it is
+// widened into the int64x4 totals, stay below 2^32. |MinInt32| is 2^31 unsigned.
+//
+// The body reads five overlapping windows (at byte offsets 0,-4,-8,-12,-16 around
+// &src[i]) and differences them in a triangular cascade, one order per level.
+TEXT ·fixedAbsSums32AVX2(SB), NOSPLIT, $0-36
+    MOVQ src_base+0(FP), SI
+    MOVQ src_len+8(FP), CX
+    MOVQ sums+24(FP), DI
+    SUBQ $4, CX
+    SHRQ $3, CX                      // CX = 8-element blocks left
+    ADDQ $16, SI                     // SI = &src[4]
+    VPXOR Y10, Y10, Y10              // Y10..Y14 = int64x4 totals of orders 0..4
     VPXOR Y11, Y11, Y11
     VPXOR Y12, Y12, Y12
     VPXOR Y13, Y13, Y13
     VPXOR Y14, Y14, Y14
-    VPXOR Y15, Y15, Y15
-    MOVQ R8, SI
-    MOVQ R9, AX
-riceHi2_loop:
+    VPXOR Y15, Y15, Y15              // OR of the magnitudes
+fas32_outer:
+    MOVQ $8, BX
+    CMPQ CX, BX
+    CMOVQLT CX, BX                   // BX = min(CX, 8) blocks until the next widening
+    SUBQ BX, CX
+    VPXOR Y5, Y5, Y5                 // Y5..Y9 = int32x8 sums of orders 0..4
+    VPXOR Y6, Y6, Y6
+    VPXOR Y7, Y7, Y7
+    VPXOR Y8, Y8, Y8
+    VPXOR Y9, Y9, Y9
+fas32_inner:
     VMOVDQU (SI), Y0
-    VPSLLD  $1, Y0, Y1
-    VPSRAD  $31, Y0, Y2
-    VPXOR   Y2, Y1, Y1
-    VPMOVZXDQ X1, Y2
-    VEXTRACTI128 $1, Y1, X3
-    VPMOVZXDQ X3, Y3
-    VPSRLQ $23, Y2, Y2             // start at k=23
-    VPSRLQ $23, Y3, Y3
-    VPADDQ Y2, Y8, Y8             // k=23
-    VPADDQ Y3, Y8, Y8
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y9, Y9            // k=24
-    VPADDQ Y3, Y9, Y9
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y10, Y10         // k=25
-    VPADDQ Y3, Y10, Y10
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y11, Y11         // k=26
-    VPADDQ Y3, Y11, Y11
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y12, Y12         // k=27
-    VPADDQ Y3, Y12, Y12
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y13, Y13         // k=28
-    VPADDQ Y3, Y13, Y13
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y14, Y14         // k=29
-    VPADDQ Y3, Y14, Y14
-    VPSRLQ $1, Y2, Y2
-    VPSRLQ $1, Y3, Y3
-    VPADDQ Y2, Y15, Y15         // k=30
-    VPADDQ Y3, Y15, Y15
+    VMOVDQU -4(SI), Y1
+    VMOVDQU -8(SI), Y2
+    VMOVDQU -12(SI), Y3
+    VPABSD Y0, Y4                    // |e0|
+    VPOR   Y4, Y15, Y15
+    VPADDD Y4, Y5, Y5
+    VPSUBD Y1, Y0, Y0
+    VPSUBD Y2, Y1, Y1
+    VPSUBD Y3, Y2, Y2
+    VPSUBD -16(SI), Y3, Y3
+    VPABSD Y0, Y4                    // |e1|
+    VPADDD Y4, Y6, Y6
+    VPSUBD Y1, Y0, Y0
+    VPSUBD Y2, Y1, Y1
+    VPSUBD Y3, Y2, Y2
+    VPABSD Y0, Y4                    // |e2|
+    VPADDD Y4, Y7, Y7
+    VPSUBD Y1, Y0, Y0
+    VPSUBD Y2, Y1, Y1
+    VPABSD Y0, Y4                    // |e3|
+    VPADDD Y4, Y8, Y8
+    VPSUBD Y1, Y0, Y0
+    VPABSD Y0, Y4                    // |e4|
+    VPADDD Y4, Y9, Y9
     ADDQ $32, SI
-    DECQ AX
-    JNZ  riceHi2_loop
+    DECQ BX
+    JNZ  fas32_inner
 
-    VEXTRACTI128 $1, Y8, X0
-    VPADDQ X0, X8, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 64(DI)
-    VEXTRACTI128 $1, Y9, X0
-    VPADDQ X0, X9, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 72(DI)
-    VEXTRACTI128 $1, Y10, X0
-    VPADDQ X0, X10, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 80(DI)
-    VEXTRACTI128 $1, Y11, X0
-    VPADDQ X0, X11, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 88(DI)
-    VEXTRACTI128 $1, Y12, X0
-    VPADDQ X0, X12, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 96(DI)
-    VEXTRACTI128 $1, Y13, X0
-    VPADDQ X0, X13, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 104(DI)
+    // Widen: add the odd and the even 32-bit lanes of each sum to its total.
+    VPXOR Y3, Y3, Y3
+    VPSRLQ $32, Y5, Y0
+    VPBLENDD $0xAA, Y3, Y5, Y5
+    VPADDQ Y0, Y10, Y10
+    VPADDQ Y5, Y10, Y10
+    VPSRLQ $32, Y6, Y0
+    VPBLENDD $0xAA, Y3, Y6, Y6
+    VPADDQ Y0, Y11, Y11
+    VPADDQ Y6, Y11, Y11
+    VPSRLQ $32, Y7, Y0
+    VPBLENDD $0xAA, Y3, Y7, Y7
+    VPADDQ Y0, Y12, Y12
+    VPADDQ Y7, Y12, Y12
+    VPSRLQ $32, Y8, Y0
+    VPBLENDD $0xAA, Y3, Y8, Y8
+    VPADDQ Y0, Y13, Y13
+    VPADDQ Y8, Y13, Y13
+    VPSRLQ $32, Y9, Y0
+    VPBLENDD $0xAA, Y3, Y9, Y9
+    VPADDQ Y0, Y14, Y14
+    VPADDQ Y9, Y14, Y14
+    TESTQ CX, CX
+    JNZ  fas32_outer
+
+    // Fold the four lanes of each total: orders 0..3 together, then order 4.
+    VPUNPCKLQDQ Y11, Y10, Y0
+    VPUNPCKHQDQ Y11, Y10, Y1
+    VPADDQ Y1, Y0, Y0
+    VPUNPCKLQDQ Y13, Y12, Y2
+    VPUNPCKHQDQ Y13, Y12, Y3
+    VPADDQ Y3, Y2, Y2
+    VPERM2I128 $0x20, Y2, Y0, Y4
+    VPERM2I128 $0x31, Y2, Y0, Y5
+    VPADDQ Y5, Y4, Y4
+    VMOVDQU Y4, (DI)
     VEXTRACTI128 $1, Y14, X0
     VPADDQ X0, X14, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 112(DI)
+    VPSHUFD $0xEE, X0, X1
+    VPADDQ X1, X0, X0
+    VMOVQ X0, 32(DI)
+
     VEXTRACTI128 $1, Y15, X0
-    VPADDQ X0, X15, X0
-    MOVQ X0, AX
-    VPEXTRQ $1, X0, DX
-    ADDQ DX, AX
-    MOVQ AX, 120(DI)
-
-    // ---- scalar tail: (n mod 8) residuals, add to all 16 columns ----
-    MOVQ CX, AX
-    ANDQ $7, AX
-    JZ   riceHi_done
-    MOVQ R9, DX
-    SHLQ $5, DX
-    ADDQ R8, DX                      // tail ptr = &res[fullBlocks*8]
-riceHi_tail:
-    MOVL (DX), BX
-    MOVL BX, R10
-    SHLL $1, BX
-    SARL $31, R10
-    XORL R10, BX                     // BX = zigzag(r), RBX zero-extended
-    MOVQ BX, R10
-    SHRQ $15, R10                    // u >> 15 (k=15)
-    ADDQ R10, 0(DI)
-    SHRQ $1, R10
-    ADDQ R10, 8(DI)
-    SHRQ $1, R10
-    ADDQ R10, 16(DI)
-    SHRQ $1, R10
-    ADDQ R10, 24(DI)
-    SHRQ $1, R10
-    ADDQ R10, 32(DI)
-    SHRQ $1, R10
-    ADDQ R10, 40(DI)
-    SHRQ $1, R10
-    ADDQ R10, 48(DI)
-    SHRQ $1, R10
-    ADDQ R10, 56(DI)
-    SHRQ $1, R10
-    ADDQ R10, 64(DI)
-    SHRQ $1, R10
-    ADDQ R10, 72(DI)
-    SHRQ $1, R10
-    ADDQ R10, 80(DI)
-    SHRQ $1, R10
-    ADDQ R10, 88(DI)
-    SHRQ $1, R10
-    ADDQ R10, 96(DI)
-    SHRQ $1, R10
-    ADDQ R10, 104(DI)
-    SHRQ $1, R10
-    ADDQ R10, 112(DI)
-    SHRQ $1, R10
-    ADDQ R10, 120(DI)
-    ADDQ $4, DX
-    DECQ AX
-    JNZ  riceHi_tail
-
-riceHi_done:
+    VPOR X0, X15, X0
+    VPSHUFD $0xEE, X0, X1
+    VPOR X1, X0, X0
+    VPSHUFD $0x55, X0, X1
+    VPOR X1, X0, X0
+    VMOVD X0, AX
+    MOVL AX, orAbs+32(FP)
     VZEROUPPER
     RET
 
@@ -1694,7 +1158,7 @@ mm_reduce:
     VPMINSD X3, X0, X0
     VPSHUFD $0xB1, X0, X3           // swap 32-bit within pairs
     VPMINSD X3, X0, X0              // lane0 = min over all 8 lanes
-    MOVQ X0, AX                      // EAX = running min
+    VMOVQ X0, AX                     // EAX = running min
 
     VEXTRACTI128 $1, Y1, X3
     VPMAXSD X3, X1, X1
@@ -1702,7 +1166,7 @@ mm_reduce:
     VPMAXSD X3, X1, X1
     VPSHUFD $0xB1, X1, X3
     VPMAXSD X3, X1, X1
-    MOVQ X1, DX                      // EDX = running max
+    VMOVQ X1, DX                     // EDX = running max
 
     // scalar tail: (n mod 8) residuals at &res[fullBlocks*8]
     MOVQ CX, BX

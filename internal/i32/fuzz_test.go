@@ -25,19 +25,48 @@ func i32sFromBits(raw []byte) []int32 {
 	return out
 }
 
-// addLenSeeds seeds raw byte buffers whose int32 element counts (bytes ÷ 4)
+// lenSeeds returns raw byte buffers whose int32 element counts (bytes ÷ 4)
 // cover 0 through ~70, hitting every remainder around the 8/16-lane unrolls,
 // plus a couple of larger blocks.
+func lenSeeds() [][]byte {
+	lens := []int{0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 23, 24, 31, 32, 33, 47, 48, 63, 64, 65, 70, 128, 257}
+	seeds := make([][]byte, len(lens))
+	for i, n := range lens {
+		raw := make([]byte, n*4)
+		for j := range raw {
+			raw[j] = byte(j*37 + 11)
+		}
+		seeds[i] = raw
+	}
+	return seeds
+}
+
 func addLenSeeds(f *testing.F) {
 	f.Helper()
-	lens := []int{0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 23, 24, 31, 32, 33, 47, 48, 63, 64, 65, 70, 128, 257}
-	for _, n := range lens {
-		raw := make([]byte, n*4)
-		for i := range raw {
-			raw[i] = byte(i*37 + 11)
-		}
+	for _, raw := range lenSeeds() {
 		f.Add(raw)
 	}
+}
+
+// addShiftSeeds is addLenSeeds for the targets that shift their samples right.
+// Raw int32 values almost always exceed what the 32-bit-lane kernels take and
+// would only fuzz the pure-Go fallback; the seeds put samples on both sides.
+func addShiftSeeds(f *testing.F) {
+	f.Helper()
+	for _, raw := range lenSeeds() {
+		for _, shift := range []uint8{0, 6, 7, 16} {
+			f.Add(raw, shift)
+		}
+	}
+}
+
+// shiftedI32s is i32sFromBits with every sample shifted right by shift mod 32.
+func shiftedI32s(raw []byte, shift uint8) []int32 {
+	out := i32sFromBits(raw)
+	for i := range out {
+		out[i] >>= shift & 31
+	}
+	return out
 }
 
 func equalI32(t *testing.T, op string, got, want []int32) {
@@ -260,33 +289,28 @@ func FuzzI32LPCNarrow(f *testing.F) {
 }
 
 func FuzzI32Rice(f *testing.F) {
-	addLenSeeds(f)
-	f.Fuzz(func(t *testing.T, raw []byte) {
-		res := i32sFromBits(raw)
-
-		// RiceSums across both the 15-wide and 31-wide (5-bit) kernels.
-		for _, m := range []int{riceParamCount, riceMaxParam5 + 1} {
-			sums := make([]uint64, m)
-			sumsRef := make([]uint64, m)
-			RiceSums(sums, res)
-			riceSumsGo(sumsRef, res)
-			for i := range sums {
-				if sums[i] != sumsRef[i] {
-					t.Fatalf("RiceSums[m=%d] col %d got %d want %d (len=%d)", m, i, sums[i], sumsRef[i], len(res))
-				}
-			}
+	addShiftSeeds(f)
+	f.Fuzz(func(t *testing.T, raw []byte, shift uint8) {
+		res := shiftedI32s(raw, shift)
+		sum, maxU := ZigzagSumMax(res)
+		if wantSum, wantMax := zigzagSumMaxGo(res); sum != wantSum || maxU != wantMax {
+			t.Fatalf("ZigzagSumMax got (%d,%d) want (%d,%d) (len=%d)", sum, maxU, wantSum, wantMax, len(res))
 		}
-
-		if got, want := ZigzagSum(res), zigzagSumGo(res); got != want {
-			t.Fatalf("ZigzagSum got %d want %d (len=%d)", got, want, len(res))
+		for kLo := range uint(maxRiceParam + 1) {
+			var got, want [8]uint64
+			RiceSums8(&got, res, kLo, sum)
+			riceSums8Go(&want, res, kLo)
+			if got != want {
+				t.Fatalf("RiceSums8 kLo=%d got %v want %v (len=%d)", kLo, got, want, len(res))
+			}
 		}
 	})
 }
 
 func FuzzI32FixedAbsSums(f *testing.F) {
-	addLenSeeds(f)
-	f.Fuzz(func(t *testing.T, raw []byte) {
-		src := i32sFromBits(raw)
+	addShiftSeeds(f)
+	f.Fuzz(func(t *testing.T, raw []byte, shift uint8) {
+		src := shiftedI32s(raw, shift)
 		var got, want [5]uint64
 		FixedAbsSums(src, &got)
 		fixedAbsSumsGo(src, &want)

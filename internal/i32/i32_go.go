@@ -120,39 +120,37 @@ func lpcResidualEncodeGo(res, samples, coeffs []int32, shift uint) {
 // sign-mask half of the zigzag fold.
 const int32SignShift = 31
 
-// riceSumsGo writes the per-parameter Rice unary-bit sums into sums:
-//
-//	sums[k] = Σ_i (zigzag(res[i]) >> k)   for k in [0, len(sums))
-//
-// where zigzag(r) = (r<<1) ^ (r>>31) folds a signed residual to its unsigned
-// Rice symbol. It fully overwrites sums and is the bit-exact source of truth the
-// SIMD kernels are validated against. The fold uses int32 arithmetic (matching
-// the kernels): r<<1 wraps and r>>31 is the arithmetic sign-extension, so a
-// math.MinInt32 residual folds to 2^32-1 before the unsigned widen.
-func riceSumsGo(sums []uint64, res []int32) {
-	for k := range sums {
-		sums[k] = 0
-	}
+// zigzagSumMaxGo returns the sum and the largest of the zigzag values of res. It
+// is the bit-exact source of truth the SIMD kernels are validated against. The
+// fold uses int32 arithmetic (matching the kernels): r<<1 wraps and r>>31 is the
+// arithmetic sign-extension, so a math.MinInt32 residual folds to 2^32-1.
+func zigzagSumMaxGo(res []int32) (sum uint64, maxU uint32) {
 	for _, r := range res {
-		u := uint64(uint32((r << 1) ^ (r >> int32SignShift)))
-		for k := range sums {
-			sums[k] += u >> uint(k)
-		}
+		u := uint32((r << 1) ^ (r >> int32SignShift))
+		sum += uint64(u)
+		maxU = max(maxU, u)
 	}
+	return sum, maxU
 }
 
-// zigzagSumGo returns Σ_i zigzag(res[i]), the FLAC residual zigzag fold summed
-// in uint64. It is exactly the k=0 column of riceSumsGo and the bit-exact source
-// of truth the SIMD kernels are validated against. The fold uses int32
-// arithmetic (matching the kernels): r<<1 wraps and r>>31 is the arithmetic
-// sign-extension, so a math.MinInt32 residual folds to 2^32-1 before the
-// unsigned widen.
-func zigzagSumGo(res []int32) uint64 {
-	var s uint64
+// riceSums8Go is the reference for the SIMD kernels and, with its 64-bit totals,
+// the fallback for sums they cannot hold. The shifts stay in uint32, where they
+// are a single instruction on 32-bit targets. The totals are kept in a local
+// array because the compiler cannot prove that sums does not alias res.
+func riceSums8Go(sums *[8]uint64, res []int32, kLo uint) {
+	var s [8]uint64
 	for _, r := range res {
-		s += uint64(uint32((r << 1) ^ (r >> int32SignShift)))
+		u := uint32((r<<1)^(r>>int32SignShift)) >> (kLo & 31)
+		s[0] += uint64(u)
+		s[1] += uint64(u >> 1)
+		s[2] += uint64(u >> 2)
+		s[3] += uint64(u >> 3)
+		s[4] += uint64(u >> 4)
+		s[5] += uint64(u >> 5)
+		s[6] += uint64(u >> 6)
+		s[7] += uint64(u >> 7)
 	}
-	return s
+	*sums = s
 }
 
 // minMaxGo returns the smallest and largest int32 in res via a single signed

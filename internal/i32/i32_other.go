@@ -30,12 +30,10 @@ func lpcRestoreI32(out, residual, coeffs []int32, shift uint) {
 	lpcRestoreGo(out, residual, coeffs, shift)
 }
 
-func riceSumsI32(sums []uint64, res []int32) { riceSumsGo(sums, res) }
+func zigzagSumMaxI32(res []int32) (sum uint64, maxU uint32) { return zigzagSumMaxGo(res) }
 
-func zigzagSumI32(res []int32) uint64 { return zigzagSumGo(res) }
+func riceSums8I32(sums *[8]uint64, res []int32, kLo uint) { riceSums8Go(sums, res, kLo) }
 
 func fixedAbsSumsI32(src []int32, sums *[5]uint64) { fixedAbsSumsGo(src, sums) }
-
-func riceSumsWideI32(sums []uint64, res []int32) { riceSumsGo(sums, res) }
 
 func minMaxI32(res []int32) (minVal, maxVal int32) { return minMaxGo(res) }
