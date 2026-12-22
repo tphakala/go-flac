@@ -329,9 +329,9 @@ const streamReadBlock = 64 << 10 // 64 KiB
 const probeChunkDefault = 1 << 18 // 256 KiB
 
 // maxProbeWindow caps a single seek-probe read. A real FLAC frame is far smaller, so
-// this bounds memory if a malformed STREAMINFO max frame size or a crafted truncated
-// frame would otherwise drive the probe window to the whole stream. A frame that does
-// not fit is left to decodeAt, which streams it.
+// this bounds what a probe buffers if a malformed STREAMINFO max frame size or a crafted
+// truncated frame would otherwise drive the probe window to the whole stream. A frame
+// that does not fit is left to decodeAt, which like Read buffers all of it.
 const maxProbeWindow = 1 << 24 // 16 MiB
 
 // SeekToSample positions the decoder so the next Read/WriteTo yields audio starting at
@@ -343,15 +343,20 @@ const maxProbeWindow = 1 << 24 // 16 MiB
 // ErrSeekUnsupported.
 //
 // When the frame that holds sampleIndex is damaged or missing, the seek lands on the
-// next good frame and returns its first sample, which is past sampleIndex. When no good
-// frame follows either, it fails with an error wrapping flac.ErrTruncatedStream if the
-// source ends at a frame boundary before a known TotalSamples, that and
-// io.ErrUnexpectedEOF if it ends inside a frame, and otherwise the error Read reports
-// for the bytes found there (flac.ErrCRCMismatch, flac.ErrUnsupported or
-// flac.ErrSampleOutOfRange). An unknown-length stream cannot show that frames are
-// missing: it ends after its last good frame. The seek still fails there when the source
-// ends inside a later frame, or when a damaged frame directly follows the last good one;
-// other trailing bytes, such as a tag, are ignored.
+// next good frame it finds and returns that frame's first sample, which is past
+// sampleIndex. When it finds none, it fails with an error for what comes after the last
+// good frame before sampleIndex: flac.ErrTruncatedStream when the source ends there and
+// TotalSamples is known, that and io.ErrUnexpectedEOF when it ends inside the frame
+// there, and flac.ErrCRCMismatch, flac.ErrUnsupported or flac.ErrSampleOutOfRange when
+// that frame is damaged. Damage can also make a frame seem to run past the end of the
+// source, which is what a cut frame looks like: a seek that meets one can fail even when
+// good frames follow it.
+//
+// An unknown-length stream cannot show that frames are missing, so a target past its
+// last good frame normally positions at the end of that frame. The seek fails instead
+// when the source ends inside a later frame, after its first two bytes, or when a
+// damaged frame whose sync code is intact directly follows the last good one. Other
+// trailing bytes, such as a tag, are ignored.
 //
 // A target in an earlier, good frame still lands. Reading on from there reports a cut or
 // damaged frame when it gets to it, but missing frames read as a plain io.EOF, because a
@@ -432,11 +437,11 @@ type foundFrame struct {
 	first, next int64 // the frame holds samples first to next-1
 }
 
-// searchFrame finds the frame that contains target, or the first good frame after it when
-// that one is damaged or missing, and leaves it decoded in d.probeFrame. ok is false when
-// target lies past the end of an unknown-length stream; found.next is then the end sample
-// of the last good frame (0 when there is none). When no good frame is left, it returns
-// the error a sequential Read would report at that point.
+// searchFrame finds the frame that contains target, or the next good frame it can find
+// when that one is damaged or missing, and leaves it decoded in d.probeFrame. ok is false
+// when target lies past the end of an unknown-length stream; found.next is then the end
+// sample of the last good frame (0 when there is none). When neither the probes nor
+// decodeAt find a good frame, it returns the error of decodeAt.
 //
 // The search halves the byte range by probing its midpoint and, once the range is small,
 // scans forward from lo. lo only ever moves past good frames that end at or before
@@ -486,9 +491,9 @@ func (d *Decoder) searchFrame(target int64) (found foundFrame, ok bool, err erro
 	}
 }
 
-// decodeAt strictly decodes the frame at absolute offset b into d.probeFrame and
-// returns the error a sequential Read would report there: flac.ErrTruncatedStream when
-// the source holds nothing at b. It streams through d.br, so unlike probe it has no
+// decodeAt strictly decodes the frame at absolute offset b into d.probeFrame. Its error
+// is flac.ErrTruncatedStream when the source holds nothing at b, and otherwise the one
+// Read reports for the bytes there. It decodes through d.br, so unlike probe it has no
 // limit on the frame size; what it buffers is bounded by the bytes the source holds.
 func (d *Decoder) decodeAt(b int64) (foundFrame, error) {
 	if b >= d.streamEnd { // do not chase a source that grew since it was measured
