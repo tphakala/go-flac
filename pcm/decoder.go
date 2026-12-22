@@ -345,7 +345,7 @@ const maxProbeWindow = 1 << 24 // 16 MiB
 // When the frame that holds sampleIndex is damaged or missing, the seek lands on the
 // next good frame it finds and returns that frame's first sample, which is past
 // sampleIndex. When it finds none, it fails with an error for what comes after the last
-// good frame before sampleIndex: flac.ErrTruncatedStream when the source ends there and
+// good frame it passed: flac.ErrTruncatedStream when the source ends there and
 // TotalSamples is known, that and io.ErrUnexpectedEOF when it ends inside the frame
 // there, and flac.ErrCRCMismatch, flac.ErrUnsupported or flac.ErrSampleOutOfRange when
 // that frame is damaged. Damage can also make a frame seem to run past the end of the
