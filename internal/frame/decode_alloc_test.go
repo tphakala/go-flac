@@ -10,7 +10,7 @@ import (
 
 // TestDecodeReusedFrameZeroTapAllocation proves the frame CRC tap allocates
 // nothing per frame. It encodes one Rice-coded stereo frame (non-constant PCM, so
-// the decode path runs real ReadUnary), then decodes it repeatedly by rebinding a
+// the decode path runs the Rice reader), then decodes it repeatedly by rebinding a
 // single reused Reader and Frame. After the warm-up decode sizes the Frame's reuse
 // buffers, a closure-free tap leaves steady-state decode at zero allocations; the
 // old per-frame CRC-tap closures showed up here as a non-zero allocs/op.

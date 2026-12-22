@@ -25,12 +25,6 @@ const (
 	escape5    = 0x1F
 )
 
-// highBits is nonzero exactly when the folded value (q<<k)|r is 2^32 or more, for
-// any r below 2^k. It tests the quotient before the shift, so a q large enough to
-// wrap q<<k in uint64 is still seen. k must be at most 30 (the largest 5-bit
-// parameter below the escape code), so the shift count is at least 2.
-func highBits(q uint64, k uint) uint64 { return q >> (32 - k) }
-
 // DecodeResidual decodes the partitioned Rice residual that follows the warmup
 // samples of a subframe, filling dst[predOrder:blockSize]. dst[:predOrder] holds
 // warmup samples already written by the caller.
@@ -72,7 +66,7 @@ func DecodeResidual[T Sample](br *bitio.Reader, dst []T, blockSize, predOrder in
 	}
 	partLen := blockSize / partitions
 	idx := predOrder
-	var over uint64
+	over := false
 	for p := range partitions {
 		n := partLen
 		if p == 0 {
@@ -100,24 +94,14 @@ func DecodeResidual[T Sample](br *bitio.Reader, dst []T, blockSize, predOrder in
 			}
 			continue
 		}
-		k := uint(param)
-		for range n {
-			q, err := br.ReadUnary()
-			if err != nil {
-				return err
-			}
-			r, err := br.ReadBits(k)
-			if err != nil {
-				return err
-			}
-			over |= highBits(q, k)
-			u := (q << k) | r
-			// zigzag decode
-			dst[idx] = T(int64(u>>1) ^ -int64(u&1))
-			idx++
+		high, err := bitio.ReadRice(br, dst[idx:idx+n], uint(param))
+		if err != nil {
+			return err
 		}
+		over = over || high
+		idx += n
 	}
-	if over != 0 {
+	if over {
 		return ErrResidualRange
 	}
 	return nil

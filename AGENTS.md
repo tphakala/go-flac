@@ -54,7 +54,7 @@ A change that violates one of these is wrong even if tests pass.
    - `ErrStreamInfoMismatch`: a CRC-valid frame whose header declares a sample rate, channel count or bit depth other than STREAMINFO. `Decoder` rejects it on every path (Read, WriteTo, the one-shots and the SeekToSample landing frame) and it is sticky like a CRC failure; the seek search does not skip it. `FrameDecoder` rejects it per frame. Corruption or a mid-stream format change, not a limit.
    - `pcm.ErrDecodeLimit`: a resource limit, not a verdict on the stream. Keep it distinct from the corruption errors.
    - `EncodeInterleavedContext` has no sentinel of its own: a canceled call returns an error wrapping `ctx.Err()` and may leave a partial stream on the sink.
-7. **Correct on 32-bit.** `int` is 32 bits on 386 and arm. Sizes, sample counts and Rice cost accumulators use explicit 64-bit types where they can exceed 2^31. CI runs the Rice package as a 386 binary and the baseline signals use integer arithmetic only, so sizes and hashes hold on every platform. 32-bit ARM has its own LPC restore order cutover (`restore_order_arm.go`); keep it consistent with the routing boundary the tests derive.
+7. **Correct on 32-bit.** `int` is 32 bits on 386 and arm. Sizes, sample counts and Rice cost accumulators use explicit 64-bit types where they can exceed 2^31. CI runs the Rice and bitio packages as 386 binaries and the baseline signals use integer arithmetic only, so sizes and hashes hold on every platform. 32-bit ARM has its own LPC restore order cutover (`restore_order_arm.go`); keep it consistent with the routing boundary the tests derive.
 8. **MD5 semantics.** The encoder hashes the input and writes the digest into STREAMINFO on `Close` when the sink is an `io.WriteSeeker`. A non-seekable sink, or `Config.SkipMD5`, leaves the all-zero "unknown" MD5, which is spec-legal. The decoder verifies MD5 unless `SkipMD5Verification` is passed, and verifies on the native samples even under `WithConvertTo`. A seek disables the end-of-stream MD5 and sample-count checks; a frame cut short still reports `ErrTruncatedStream` from `Read`; the `SeekToSample` godoc says when a seek reports it too. These options apply to one `NewDecoder` or `Reset` call and are not remembered across `Reset`.
 9. **Native output width, explicit conversion.** The decoder emits samples right-aligned at the stream's own depth in `ceil(bits/8)` bytes. Only `WithConvertTo` changes that, by shifting (exact when widening, arithmetic-shift truncation when narrowing, no rounding or dither). `Info()` always describes the stream; `OutputBitDepth()` describes what `Read` yields.
 10. **Interop is the oracle.** The decoder must pass the IETF FLAC test corpus (every `subset` file's decoded-audio MD5 matches its STREAMINFO signature) and match libFLAC `flac -d` byte for byte; encoder output must decode with libFLAC. The encoder ratio matches libFLAC's at the same level.
@@ -74,7 +74,7 @@ pcm/frameio.go        FrameEncoder and FrameDecoder: frame-at-a-time encode and 
 pcm/decoder.go        Decoder (io.Reader, io.WriterTo), options, Reset, SeekToSample, SEEKTABLE-narrowed seek
 pcm/decode_oneshot.go DecodeInterleaved[Limit], DefaultMaxDecodedBytes, ErrDecodeLimit
 pcm/convert.go        WithConvertTo sample shifting
-pcm/pack.go           Interleave and pack helpers (16-bit mono and stereo fast paths, generic fallback)
+pcm/pack.go           Interleave and pack helpers (mono and stereo fast paths: 16-bit both ways, 24-bit pack; generic fallback)
 
 internal/frame/       decode and encode of frames and subframes, workspace (reusable scratch), resync
 internal/i32/         i32_amd64.go/.s and i32_arm64.go/.s (SIMD), i32_go.go and i32_other.go (pure Go),
@@ -82,7 +82,7 @@ internal/i32/         i32_amd64.go/.s and i32_arm64.go/.s (SIMD), i32_go.go and 
 internal/lpc/         analyze (encode side), restore (decode side), simd.go glue to tphakala/simd
 internal/rice/        encode, estimate (cost search), simd.go
 internal/meta/        metadata block parse and encode, seektable.go, vorbiscomment.go
-internal/bitio/       reader.go (64-bit bulk refill, no per-byte interface dispatch), writer.go
+internal/bitio/       reader.go (64-bit bulk refill, no per-byte interface dispatch), rice.go (bulk Rice symbol reader), writer.go
 internal/crc/         CRC-8, CRC-16
 cmd/wav2flac/         WAV to FLAC demo
 scripts/              bench-encoders.sh (go-flac vs libFLAC, SoX, ffmpeg)
@@ -99,10 +99,10 @@ Tests run without audio hardware. The corpus and libFLAC checks skip when their 
 - **Regression tests.** New behaviour gets a test. A bug fix gets a regression test that fails before the fix. A test must be able to fail: break the line it pins and confirm it fails, and avoid fixtures where every path gives the same result.
 - **IETF corpus and libFLAC.** `pcm/validate_test.go` (`TestCrossValidateLibFLAC`, `task validate`) decodes every `subset` file from the `testdata/flac-test-files` submodule and compares with `flac -d`. It needs the `flac` binary and `git submodule update --init`; it skips without either, CI installs both.
 - **Output baseline.** `TestBaseline` (`tools/quality`) encodes every corpus signal at every level, checks the round trip, and compares size and SHA-256 with `tools/quality/testdata/baseline.json`. Signals use integer arithmetic only and are pure functions of frame and channel, so adding or removing one leaves the other entries alone. A signal change goes in its own commit, apart from an encoder change.
-- **Fuzzing.** `FuzzDecode` (`internal/frame`), `FuzzReadMetadata` (`internal/meta`), `FuzzReadBits` and `FuzzReaderOracle` (`internal/bitio`), `FuzzSeek`, `FuzzEncodeRoundTrip` and `FuzzDecodeConvert` (`pcm`), and the `FuzzI32*` kernels against their scalar references. A `-fuzz` pattern that matches nothing passes without running, so run a new target in the package that defines it. CI runs a short smoke of the primary targets; a crasher a run finds is committed under `testdata/fuzz` as a regression seed. New parsing paths get a fuzz target or a seed.
+- **Fuzzing.** `FuzzDecode` (`internal/frame`), `FuzzReadMetadata` (`internal/meta`), `FuzzReadBits`, `FuzzReaderOracle` and `FuzzReadRice` (`internal/bitio`), `FuzzSeek`, `FuzzEncodeRoundTrip` and `FuzzDecodeConvert` (`pcm`), and the `FuzzI32*` kernels against their scalar references. A `-fuzz` pattern that matches nothing passes without running, so run a new target in the package that defines it. CI runs a short smoke of the primary targets; a crasher a run finds is committed under `testdata/fuzz` as a regression seed. New parsing paths get a fuzz target or a seed.
 - **Scalar-fallback parity.** CI reruns `internal/i32`, `internal/lpc`, `internal/frame`, `pcm` and `tools/quality` with `GODEBUG=cpu.avx2=off`, because GitHub amd64 runners have AVX2 and would otherwise never exercise the pure-Go path.
 - **Allocation tests.** Per-frame decode and the encoder workspace are guarded by allocation tests (`decode_alloc_test.go`, `frameio_alloc_test.go` for `FrameDecoder`, `workspace_alloc_test.go`); a change on those paths keeps them green.
-- **Architectures.** `go vet` runs for amd64, arm64, arm (GOARM=7) and 386; `internal/rice` runs as a 386 binary. Real arm64 hardware is the reference for NEON and Cortex-A76 numbers; do not use QEMU user-mode for arm64 benchmarks or SIMD validation.
+- **Architectures.** `go vet` runs for amd64, arm64, arm (GOARM=7) and 386; `internal/rice` and `internal/bitio` run as 386 binaries. Real arm64 hardware is the reference for NEON and Cortex-A76 numbers; do not use QEMU user-mode for arm64 benchmarks or SIMD validation.
 - **Benchmarks.** `task bench`, and `scripts/bench-encoders.sh` for the cross-encoder comparison per process (wall time, CPU seconds, peak RSS). `task quality` reports size against the baseline per signal and level, and speed next to `flac` and `ffmpeg`. Timings are machine-dependent; compare before and after on the same host.
 
 ## Commands
@@ -125,7 +125,7 @@ task hooks:install   # point git at .githooks
 task check           # build, vet, lint, race tests
 ```
 
-Run `task check` before pushing. The race-instrumented `pcm` suite (corpus re-encode plus libFLAC cross-validation, LPC at levels 3 to 8) is slow; CI runs it with `-timeout 20m`, and a local run may need the same. The `.githooks` pre-commit runs gofmt and `golangci-lint --fix`; pre-push runs build and vet only and leaves the race suite to CI and `task check`. CI additionally runs tests on Linux, macOS and Windows, the scalar-fallback parity run, the 386 Rice run, build for linux, darwin and windows on amd64 and arm64, the fuzz smoke job, govulncheck and OpenSSF Scorecard.
+Run `task check` before pushing. The race-instrumented `pcm` suite (corpus re-encode plus libFLAC cross-validation, LPC at levels 3 to 8) is slow; CI runs it with `-timeout 20m`, and a local run may need the same. The `.githooks` pre-commit runs gofmt and `golangci-lint --fix`; pre-push runs build and vet only and leaves the race suite to CI and `task check`. CI additionally runs tests on Linux, macOS and Windows, the scalar-fallback parity run, the 386 Rice and bitio run, build for linux, darwin and windows on amd64 and arm64, the fuzz smoke job, govulncheck and OpenSSF Scorecard.
 
 ## Conventions
 

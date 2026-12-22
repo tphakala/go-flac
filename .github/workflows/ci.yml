@@ -71,16 +71,16 @@ jobs:
           GODEBUG: cpu.avx2=off
         run: go test -timeout 20m ./internal/i32/... ./internal/lpc/... ./internal/frame/... ./pcm/... ./tools/quality/...
 
-      - name: Rice 32-bit overflow guard (Linux)
+      - name: Rice and bitio 32-bit guard (Linux)
         if: runner.os == 'Linux'
-        # The Rice cost accumulator must stay correct where int is 32 bits. Pure-Go
-        # 386 test binaries run on the amd64 runner via the kernel's IA32 emulation;
-        # CGO_ENABLED=0 keeps the build from needing a 32-bit libc. No -race: the
-        # race detector does not support 386.
+        # The Rice cost accumulator and the bit reader's cursor arithmetic must stay
+        # correct where int is 32 bits. Pure-Go 386 test binaries run on the amd64
+        # runner via the kernel's IA32 emulation; CGO_ENABLED=0 keeps the build from
+        # needing a 32-bit libc. No -race: the race detector does not support 386.
         env:
           CGO_ENABLED: '0'
           GOARCH: '386'
-        run: go test ./internal/rice/...
+        run: go test ./internal/rice/... ./internal/bitio/...
 
       - name: Fuzz seed corpora (Linux)
         if: runner.os == 'Linux'
@@ -199,6 +199,8 @@ jobs:
         run: go test -run='^$' -fuzz='^FuzzReadMetadata$' -fuzztime=15s ./internal/meta
       - name: Fuzz bit reader
         run: go test -run='^$' -fuzz='^FuzzReaderOracle$' -fuzztime=15s ./internal/bitio
+      - name: Fuzz Rice reader
+        run: go test -run='^$' -fuzz='^FuzzReadRice$' -fuzztime=15s ./internal/bitio
       - name: Fuzz seek
         # One seed is a 73 KB stream; see the next step for the minimize flag.
         run: go test -run='^$' -fuzz='^FuzzSeek$' -fuzztime=15s -fuzzminimizetime=1x ./pcm

@@ -3,6 +3,7 @@ package rice
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"testing"
 
 	flac "github.com/tphakala/go-flac"
@@ -149,9 +150,10 @@ func writeLimitResidual(s limitSymbol) []byte {
 	return bw.Bytes()
 }
 
-func checkRiceLimit[T Sample](t *testing.T, s limitSymbol) {
+func checkRiceLimit[T Sample](t *testing.T, s limitSymbol, pad int) {
 	t.Helper()
-	br := bitio.NewReader(bytes.NewReader(writeLimitResidual(s)))
+	data := append(writeLimitResidual(s), make([]byte, pad)...)
+	br := bitio.NewReader(bytes.NewReader(data))
 	dst := make([]T, 2)
 	err := DecodeResidual(br, dst, 2, 0)
 	if s.reject {
@@ -178,7 +180,10 @@ func checkRiceLimit[T Sample](t *testing.T, s limitSymbol) {
 
 // TestDecodeResidualRiceLimit pins the largest folded Rice value DecodeResidual
 // accepts, u = 2^32-1 (residual -2^31), and the smallest it rejects, u = 2^32,
-// for both sample widths and for both parameter methods.
+// for both sample widths and for both parameter methods. Each row also runs with 16
+// bytes after the marker: without them the k30 rows go through the general path of
+// bitio.ReadRice only, because its bulk loop stops with fewer than 8 bytes left to
+// load.
 func TestDecodeResidualRiceLimit(t *testing.T) {
 	rows := []limitSymbol{
 		{name: "k30 largest positive", fiveBit: true, k: 30, q: 3, r: 1<<30 - 2, want: 1<<31 - 1},
@@ -192,25 +197,9 @@ func TestDecodeResidualRiceLimit(t *testing.T) {
 		{name: "escape partition 31 bits", escape: true, want: -(1 << 30)},
 	}
 	for _, s := range rows {
-		t.Run(s.name+"/int32", func(t *testing.T) { checkRiceLimit[int32](t, s) })
-		t.Run(s.name+"/int64", func(t *testing.T) { checkRiceLimit[int64](t, s) })
-	}
-}
-
-// TestHighBitsSeesShiftWrap pins that the bound is taken from the quotient before
-// the shift. Both quotients make q<<k wrap to exactly 0 in uint64, so a test of
-// the shifted value would see a legal residual. A stream that reaches such a
-// quotient needs at least 2 GiB of zero bits, so DecodeResidual cannot cover it.
-func TestHighBitsSeesShiftWrap(t *testing.T) {
-	for _, c := range []struct {
-		q uint64
-		k uint
-	}{{1 << 34, 30}, {1 << 50, 14}} {
-		if c.q<<c.k != 0 {
-			t.Fatalf("q=%d k=%d: q<<k = %d, the row no longer wraps", c.q, c.k, c.q<<c.k)
-		}
-		if highBits(c.q, c.k) == 0 {
-			t.Errorf("highBits(%d, %d) = 0, want nonzero", c.q, c.k)
+		for _, pad := range []int{0, 16} {
+			t.Run(fmt.Sprintf("%s/int32/pad %d", s.name, pad), func(t *testing.T) { checkRiceLimit[int32](t, s, pad) })
+			t.Run(fmt.Sprintf("%s/int64/pad %d", s.name, pad), func(t *testing.T) { checkRiceLimit[int64](t, s, pad) })
 		}
 	}
 }
