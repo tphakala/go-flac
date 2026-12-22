@@ -58,8 +58,8 @@ func TestLPCRestoreSIMD_ParityWithGo(t *testing.T) {
 }
 
 // TestLPCRestoreSIMD_Gate forces the CPU gate off and checks that no order is
-// reported as SIMD and that LPCRestore still restores every order. Nothing else
-// runs the fallback on arm64, where every CPU has NEON.
+// reported as SIMD or runs a SIMD kernel, and that LPCRestore still restores every
+// order. Nothing else runs the fallback on arm64, where every CPU has NEON.
 func TestLPCRestoreSIMD_Gate(t *testing.T) {
 	saved := hasRestoreSIMD
 	hasRestoreSIMD = false
@@ -68,6 +68,21 @@ func TestLPCRestoreSIMD_Gate(t *testing.T) {
 		t.Errorf("FirstSIMDRestoreOrder() = %d with the gate off, want 0", got)
 	}
 	t.Run("fallback parity", TestLPCRestoreDispatch_ParityWithGo)
+
+	// A SIMD kernel that ran anyway would give the same output, except at a shift
+	// LPCRestore clamps before dispatch: the kernels' shift instructions take the
+	// count modulo 64, the pure-Go code does not.
+	const n, shift = 100, maxLPCShift + 1
+	res := make([]int32, n)
+	fillLPCSamples(res)
+	got := make([]int32, n)
+	want := make([]int32, n)
+	for order := 1; order <= maxLPCRestoreOrder; order++ {
+		coeffs := benchLPCCoeffs(order)
+		lpcRestoreI32(got, res, coeffs, shift)
+		lpcRestoreGo(want, res, coeffs, shift)
+		sameI32(t, got, want, func() string { return "gate off, unclamped shift, order=" + itoa(order) })
+	}
 }
 
 // BenchmarkLPCRestoreSIMDOrder times the SIMD restore directly, whatever
