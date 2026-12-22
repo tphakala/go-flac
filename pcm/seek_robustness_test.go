@@ -182,6 +182,30 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 	}
 }
 
+// TestSeekPastDamagedFrameLargerThanWindow pins that a seek lands on the frame after a
+// damaged one when neither fits the first probe window, because STREAMINFO claims too
+// small a max frame size. The bytes read for the frames before end inside the damaged
+// one, so only a new read, with a window that grows, reaches the good frame. In those
+// bytes the damaged frame looks cut, or like no frame when its sync code is gone.
+func TestSeekPastDamagedFrameLargerThanWindow(t *testing.T) {
+	const block, damaged = 4096, 2 // level 2 block size, frame number
+	for _, name := range []string{"CRC", "sync code"} {
+		t.Run(name, func(t *testing.T) {
+			stream := encodeNoise(t, 8, 24, 4*block, false) // about 98 KB per frame
+			stream[15], stream[16], stream[17] = 0, 0, 16   // STREAMINFO max frame size
+			off := len(truncateAtFrameBoundary(t, stream, damaged))
+			if name == "CRC" {
+				off = len(truncateAtFrameBoundary(t, stream, damaged+1)) - 1
+			}
+			stream[off] ^= 1
+			landed, err := mustDecoder(t, bytes.NewReader(stream)).SeekToSample(damaged * block)
+			if want := int64(damaged+1) * block; err != nil || landed != want {
+				t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", damaged*block, landed, err, want)
+			}
+		})
+	}
+}
+
 // smallFrameStream builds an unknown-length 16-bit mono stream of frames CONSTANT frames
 // of rangeFrameSamples samples each, about 13 bytes per frame. Every sample is value.
 func smallFrameStream(t *testing.T, frames, maxFrame int, value int32) []byte {
