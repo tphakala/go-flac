@@ -151,7 +151,8 @@ func TestAmd64KernelUpperState(t *testing.T) {
 		}
 		for _, k := range kernels {
 			for _, is := range k.Issues {
-				if is.Kind == asmcheck.X86LegacyWhileDirty && slices.Contains(legacyMOVQKernels, k.Name) {
+				if is.Kind == asmcheck.X86LegacyWhileDirty && strings.HasPrefix(is.Text, "MOVQ ") &&
+					slices.Contains(legacyMOVQKernels, k.Name) {
 					excused[k.Name] = true
 					continue
 				}
