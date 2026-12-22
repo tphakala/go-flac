@@ -200,67 +200,47 @@ func lpcRestoreKernel(out, residual *int32, n int, coeffs *[restoreScalarTaps]in
 	lpcRestoreAVX2(out, residual, n, coeffs, rcoeffs, groups, shift)
 }
 
-// riceSumsI32 dispatches the Rice per-parameter unary-bit sums. The AVX2 kernel
-// always writes the full riceParamCount (15) FLAC sums, so it is used only for
-// that width; other widths and short inputs use the pure-Go reference.
-func riceSumsI32(sums []uint64, res []int32) {
-	if hasAVX2 && len(sums) == riceParamCount && len(res) >= minAVXElements {
-		riceSumsAVX2(sums, res)
-		return
-	}
-	riceSumsGo(sums, res)
-}
-
-// zigzagSumI32 dispatches the residual zigzag-fold sum (RiceSums' k=0 column).
-// The AVX2 kernel widens to int64 lanes; it gates on AVX2 and at least one full
-// 8-element block, falling back to the pure-Go reference otherwise.
-func zigzagSumI32(res []int32) uint64 {
+// zigzagSumMaxI32 dispatches the zigzag sum and maximum; inputs shorter than one
+// vector use the pure-Go reference.
+func zigzagSumMaxI32(res []int32) (sum uint64, maxU uint32) {
 	if hasAVX2 && len(res) >= minAVXElements {
-		return zigzagSumAVX2(res)
+		return zigzagSumMaxAVX2(res)
 	}
-	return zigzagSumGo(res)
+	return zigzagSumMaxGo(res)
 }
 
 //go:noescape
-func zigzagSumAVX2(res []int32) uint64
+func zigzagSumMaxAVX2(res []int32) (sum uint64, maxU uint32)
 
-// fixedAbsSumsI32 dispatches the five fixed-predictor residual abs-sums. The
-// AVX2 kernel computes the order-0..4 finite differences in int64 lanes via a
-// windowed sign-extending cascade, so it gates on AVX2 and at least one full
-// 8-element block (the kernel handles the first 4 warm-up samples and the tail
-// scalar). Shorter inputs use the pure-Go reference.
+// riceSums8I32 dispatches the eight Rice cost columns; inputs shorter than one
+// vector use the pure-Go reference. RiceSums8 has checked that the totals fit the
+// kernel's 32-bit lanes.
+func riceSums8I32(sums *[8]uint64, res []int32, kLo uint) {
+	if hasAVX2 && len(res) >= minAVXElements {
+		riceSums8AVX2(sums, res, kLo)
+		return
+	}
+	riceSums8Go(sums, res, kLo)
+}
+
+//go:noescape
+func riceSums8AVX2(sums *[8]uint64, res []int32, kLo uint)
+
+// fixedAbsSumsI32 dispatches the five fixed-predictor residual abs-sums.
 func fixedAbsSumsI32(src []int32, sums *[5]uint64) {
-	if hasAVX2 && len(src) >= minAVXElements {
-		fixedAbsSumsAVX2(src, sums)
+	if hasAVX2 && len(src) >= fixedAbsMinLen {
+		fixedAbsSumsSIMD(src, sums)
 		return
 	}
 	fixedAbsSumsGo(src, sums)
 }
 
-//go:noescape
-func fixedAbsSumsAVX2(src []int32, sums *[5]uint64)
-
-//go:noescape
-func riceSumsAVX2(sums []uint64, res []int32)
-
-// riceSumsWideI32 dispatches the FLAC 5-bit Rice sums (len(sums) ==
-// riceMaxParam5+1 = 31). The AVX2 path reuses the 15-wide kernel for columns
-// 0..14 and a high kernel for columns 15..30, so the whole range is vectorized
-// instead of falling to the scalar tail; both gate on AVX2 and one full block.
-func riceSumsWideI32(sums []uint64, res []int32) {
-	// The exact-width gate mirrors riceSumsI32: riceSumsHighAVX2 is a fixed
-	// 16-column writer, so only dispatch it when sums is the full 31-wide slice;
-	// any other length goes to the pure-Go reference (which handles all widths).
-	if hasAVX2 && len(sums) == riceMaxParam5+1 && len(res) >= minAVXElements {
-		riceSumsAVX2(sums[:riceParamCount], res)     // columns 0..14
-		riceSumsHighAVX2(sums[riceParamCount:], res) // columns 15..30
-		return
-	}
-	riceSumsGo(sums, res)
+func fixedAbsSumsKernel(src []int32, sums *[5]uint64) (orAbs uint32) {
+	return fixedAbsSums32AVX2(src, sums)
 }
 
 //go:noescape
-func riceSumsHighAVX2(sums []uint64, res []int32)
+func fixedAbsSums32AVX2(src []int32, sums *[5]uint64) (orAbs uint32)
 
 // minMaxI32 dispatches the signed int32 min/max reduction. The AVX2 kernel does
 // the reduction in 8-wide VPMINSD/VPMAXSD lanes with a scalar tail, so it gates

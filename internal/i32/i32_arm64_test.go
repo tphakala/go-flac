@@ -252,7 +252,7 @@ func TestNEONKernels_AllocFree(t *testing.T) {
 	dst := make([]int32, n)
 	dst2 := make([]int32, n)
 	var fasSums [5]uint64
-	riceHi := make([]uint64, riceMaxParam5+1-riceParamCount)
+	var riceSums [8]uint64
 	checks := []struct {
 		name string
 		fn   func()
@@ -266,10 +266,10 @@ func TestNEONKernels_AllocFree(t *testing.T) {
 		{"diff3NEON", func() { diff3NEON(dst, a) }},
 		{"diff4NEON", func() { diff4NEON(dst, a) }},
 		{"cumsumNEON", func() { cumsumNEON(dst) }},
-		{"zigzagSumNEON", func() { _ = zigzagSumNEON(a) }},
+		{"zigzagSumMaxNEON", func() { _, _ = zigzagSumMaxNEON(a) }},
 		{"minMaxNEON", func() { _, _ = minMaxNEON(a) }},
-		{"fixedAbsSumsNEON", func() { fixedAbsSumsNEON(a, &fasSums) }},
-		{"riceSumsHighNEON", func() { riceSumsHighNEON(riceHi, a) }},
+		{"fixedAbsSums32NEON", func() { fixedAbsSums32NEON(a[:n-4], &fasSums) }}, // takes 4+8m samples
+		{"riceSums8NEON", func() { riceSums8NEON(&riceSums, a, 0) }},
 		{"lpcResidualEncodeNEON", func() { lpcResidualEncodeNEON(dst, a, lpcAllocCoeffs, 12) }},
 	}
 	for _, c := range checks {
@@ -349,67 +349,6 @@ func TestDiff1NEON_NoOverwrite(t *testing.T) {
 	}
 }
 
-func TestRiceSumsNEON_ParityWithGo(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	for _, n := range paritySizes {
-		if n < minNEONElements {
-			continue // dispatch routes these to Go; the kernel is not called
-		}
-		res := make([]int32, n)
-		fillRiceRes(res)
-		gotNEON := make([]uint64, riceParamCount)
-		gotGo := make([]uint64, riceParamCount)
-		riceSumsNEON(gotNEON, res)
-		riceSumsGo(gotGo, res)
-		for k := range gotGo {
-			if gotNEON[k] != gotGo[k] {
-				t.Fatalf("n=%d: riceSumsNEON[%d] = %d, want %d (Go)", n, k, gotNEON[k], gotGo[k])
-			}
-		}
-	}
-}
-
-// TestRiceSumsNEON_NoOverwrite guards the fixed 15-wide write: the kernel must
-// fill exactly riceParamCount sums and touch nothing past them.
-func TestRiceSumsNEON_NoOverwrite(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	const n = 100
-	res := make([]int32, n)
-	fillRiceRes(res)
-	sums := make([]uint64, riceParamCount+4)
-	for i := range sums {
-		sums[i] = math.MaxUint64 // sentinel
-	}
-	riceSumsNEON(sums[:riceParamCount], res)
-	for i := riceParamCount; i < len(sums); i++ {
-		if sums[i] != math.MaxUint64 {
-			t.Errorf("riceSumsNEON wrote past end at sums[%d] = %d", i, sums[i])
-		}
-	}
-}
-
-func TestZigzagSumNEON_ParityWithGo(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	for _, n := range paritySizes {
-		if n < minNEONElements {
-			continue // dispatch routes these to Go; the kernel is not called
-		}
-		res := make([]int32, n)
-		fillRiceRes(res)
-		got := zigzagSumNEON(res)
-		want := zigzagSumGo(res)
-		if got != want {
-			t.Fatalf("n=%d: zigzagSumNEON = %d, want %d (Go)", n, got, want)
-		}
-	}
-}
-
 func TestMinMaxNEON_ParityWithGo(t *testing.T) {
 	if !cpu.ARM64.NEON {
 		t.Skip("NEON not available")
@@ -439,72 +378,6 @@ func TestMinMaxNEON_ParityWithGo(t *testing.T) {
 				t.Fatalf("n=%d swap=%v: minMaxNEON = (%d, %d), want (%d, %d) (Go)",
 					n, swap, gotMin, gotMax, wantMin, wantMax)
 			}
-		}
-	}
-}
-
-func TestFixedAbsSumsNEON_ParityWithGo(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	for _, n := range paritySizes {
-		if n < minNEONElements {
-			continue // dispatch routes these to Go; the kernel is not called
-		}
-		src := make([]int32, n)
-		fillDiffSrc(src) // sign-exercising values incl. MinInt32/MaxInt32 extremes
-		var gotNEON, gotGo [5]uint64
-		fixedAbsSumsNEON(src, &gotNEON)
-		fixedAbsSumsGo(src, &gotGo)
-		if gotNEON != gotGo {
-			t.Fatalf("n=%d: fixedAbsSumsNEON = %v, want %v (Go)", n, gotNEON, gotGo)
-		}
-	}
-}
-
-// TestRiceSumsHighNEON_ParityWithGo checks the upper-half kernel (columns
-// 15..30) against the pure-Go reference's matching columns.
-func TestRiceSumsHighNEON_ParityWithGo(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	const lo = riceParamCount         // 15
-	const hi = riceMaxParam5 + 1 - lo // 16 columns: k=15..30
-	for _, n := range paritySizes {
-		if n < minNEONElements {
-			continue // dispatch routes these to Go; the kernel is not called
-		}
-		res := make([]int32, n)
-		fillRiceRes(res)
-		gotHigh := make([]uint64, hi)
-		riceSumsHighNEON(gotHigh, res)
-		full := make([]uint64, riceMaxParam5+1)
-		riceSumsGo(full, res)
-		for j := range gotHigh {
-			if gotHigh[j] != full[lo+j] {
-				t.Fatalf("n=%d: riceSumsHighNEON[%d] (k=%d) = %d, want %d (Go)", n, j, lo+j, gotHigh[j], full[lo+j])
-			}
-		}
-	}
-}
-
-// TestRiceSumsHighNEON_NoOverwrite guards the fixed 16-wide write.
-func TestRiceSumsHighNEON_NoOverwrite(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	const hi = riceMaxParam5 + 1 - riceParamCount // 16
-	const n = 100
-	res := make([]int32, n)
-	fillRiceRes(res)
-	sums := make([]uint64, hi+4)
-	for i := range sums {
-		sums[i] = math.MaxUint64 // sentinel
-	}
-	riceSumsHighNEON(sums[:hi], res)
-	for i := hi; i < len(sums); i++ {
-		if sums[i] != math.MaxUint64 {
-			t.Errorf("riceSumsHighNEON wrote past end at sums[%d] = %d", i, sums[i])
 		}
 	}
 }

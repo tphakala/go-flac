@@ -178,67 +178,47 @@ func lpcRestoreKernel(out, residual *int32, n int, coeffs *[restoreScalarTaps]in
 	lpcRestoreNEON(out, residual, n, coeffs, rcoeffs, groups, shift)
 }
 
-// riceSumsI32 dispatches the Rice per-parameter unary-bit sums. The NEON kernel
-// always writes the full riceParamCount (15) FLAC sums, so it is used only for
-// that width; other widths and short inputs use the pure-Go reference.
-func riceSumsI32(sums []uint64, res []int32) {
-	if hasNEON && len(sums) == riceParamCount && len(res) >= minNEONElements {
-		riceSumsNEON(sums, res)
-		return
-	}
-	riceSumsGo(sums, res)
-}
-
-// zigzagSumI32 dispatches the residual zigzag-fold sum (RiceSums' k=0 column).
-// The NEON kernel widens to int64 lanes; it gates on NEON and at least one full
-// 4-element block, falling back to the pure-Go reference otherwise.
-func zigzagSumI32(res []int32) uint64 {
+// zigzagSumMaxI32 dispatches the zigzag sum and maximum; inputs shorter than one
+// vector use the pure-Go reference.
+func zigzagSumMaxI32(res []int32) (sum uint64, maxU uint32) {
 	if hasNEON && len(res) >= minNEONElements {
-		return zigzagSumNEON(res)
+		return zigzagSumMaxNEON(res)
 	}
-	return zigzagSumGo(res)
+	return zigzagSumMaxGo(res)
 }
 
 //go:noescape
-func zigzagSumNEON(res []int32) uint64
+func zigzagSumMaxNEON(res []int32) (sum uint64, maxU uint32)
 
-// fixedAbsSumsI32 dispatches the five fixed-predictor residual abs-sums. The
-// NEON kernel computes the order-0..4 finite differences in int64 lanes via a
-// windowed sign-extending cascade; it handles the first 4 warm-up samples and
-// the tail scalar, so it only needs the warm-up samples to exist. Shorter inputs
-// use the pure-Go reference.
+// riceSums8I32 dispatches the eight Rice cost columns; inputs shorter than one
+// vector use the pure-Go reference. RiceSums8 has checked that the totals fit the
+// kernel's 32-bit lanes.
+func riceSums8I32(sums *[8]uint64, res []int32, kLo uint) {
+	if hasNEON && len(res) >= minNEONElements {
+		riceSums8NEON(sums, res, kLo)
+		return
+	}
+	riceSums8Go(sums, res, kLo)
+}
+
+//go:noescape
+func riceSums8NEON(sums *[8]uint64, res []int32, kLo uint)
+
+// fixedAbsSumsI32 dispatches the five fixed-predictor residual abs-sums.
 func fixedAbsSumsI32(src []int32, sums *[5]uint64) {
-	if hasNEON && len(src) >= minNEONElements {
-		fixedAbsSumsNEON(src, sums)
+	if hasNEON && len(src) >= fixedAbsMinLen {
+		fixedAbsSumsSIMD(src, sums)
 		return
 	}
 	fixedAbsSumsGo(src, sums)
 }
 
-//go:noescape
-func fixedAbsSumsNEON(src []int32, sums *[5]uint64)
-
-//go:noescape
-func riceSumsNEON(sums []uint64, res []int32)
-
-// riceSumsWideI32 dispatches the FLAC 5-bit Rice sums (len(sums) ==
-// riceMaxParam5+1 = 31). The NEON path reuses the 15-wide kernel for columns
-// 0..14 and a high kernel for columns 15..30, so the whole range is vectorized
-// instead of falling to the scalar tail; both gate on NEON and one full block.
-func riceSumsWideI32(sums []uint64, res []int32) {
-	// The exact-width gate mirrors riceSumsI32: riceSumsHighNEON is a fixed
-	// 16-column writer, so only dispatch it when sums is the full 31-wide slice;
-	// any other length goes to the pure-Go reference (which handles all widths).
-	if hasNEON && len(sums) == riceMaxParam5+1 && len(res) >= minNEONElements {
-		riceSumsNEON(sums[:riceParamCount], res)     // columns 0..14
-		riceSumsHighNEON(sums[riceParamCount:], res) // columns 15..30
-		return
-	}
-	riceSumsGo(sums, res)
+func fixedAbsSumsKernel(src []int32, sums *[5]uint64) (orAbs uint32) {
+	return fixedAbsSums32NEON(src, sums)
 }
 
 //go:noescape
-func riceSumsHighNEON(sums []uint64, res []int32)
+func fixedAbsSums32NEON(src []int32, sums *[5]uint64) (orAbs uint32)
 
 // minMaxI32 dispatches the signed int32 min/max reduction. The NEON kernel does
 // the reduction in 4-wide SMIN/SMAX lanes with a single-instruction SMINV/SMAXV

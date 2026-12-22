@@ -120,26 +120,11 @@ func TestAsmGoroutineRegister(t *testing.T) {
 	}
 }
 
-// legacyMOVQKernels are the kernels that still move between XMM and general
-// registers with the legacy-encoded MOVQ while the YMM upper halves are dirty.
-// Their results are correct; on some cores each such MOVQ costs a state transition
-// or a false dependency. TestAmd64KernelUpperState excuses only that finding in
-// them, and fails once a kernel listed here no longer has it.
-var legacyMOVQKernels = []string{
-	"fixedAbsSumsAVX2",
-	"lpcResidualEncodeAVX2",
-	"minMaxAVX2",
-	"riceSumsAVX2",
-	"riceSumsHighAVX2",
-	"zigzagSumAVX2",
-}
-
 // TestAmd64KernelUpperState rejects a legacy-encoded SSE instruction, or a RET,
 // reached while the YMM/ZMM upper halves may be dirty in an amd64 kernel; on many
 // x86 parts either one costs a state transition or a false dependency on every
 // vector register. The scanner fails closed: what it does not model is an error.
 func TestAmd64KernelUpperState(t *testing.T) {
-	excused := map[string]bool{}
 	for file, src := range asmSources(t, "_amd64.s") {
 		kernels, err := asmcheck.ScanX86UpperState(src)
 		if err != nil {
@@ -151,18 +136,8 @@ func TestAmd64KernelUpperState(t *testing.T) {
 		}
 		for _, k := range kernels {
 			for _, is := range k.Issues {
-				if is.Kind == asmcheck.X86LegacyWhileDirty && strings.HasPrefix(is.Text, "MOVQ ") &&
-					slices.Contains(legacyMOVQKernels, k.Name) {
-					excused[k.Name] = true
-					continue
-				}
 				t.Errorf("%s:%d  %s: %s  <- %s", file, is.Line, k.Name, is.Text, is.Reason)
 			}
-		}
-	}
-	for _, name := range legacyMOVQKernels {
-		if !excused[name] {
-			t.Errorf("%s has no legacy MOVQ finding, remove it from legacyMOVQKernels", name)
 		}
 	}
 }

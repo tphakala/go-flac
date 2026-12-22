@@ -47,41 +47,66 @@ type PartPlan struct {
 // Workspace). Single-use within one planning call; safe to reuse across calls and
 // across subframes. Buffers grow on demand to fit, then are reused.
 type Scratch struct {
-	sums  []uint64   // finest-order [partitions*ncols] flattened
+	sums  []uint64   // finest-order [partitions*stride] flattened, column c = parameter kLo+c
+	sum0  []uint64   // finest-order per-partition zigzag sum
 	maxU  []uint64   // finest-order per-partition max zigzag
 	cur   []PartPlan // working per-order plan buffer
 	plans []PartPlan // chosen (best) partition plan, returned aliased
 }
 
-func (s *Scratch) ensure(parts, ncols int) {
-	s.ensurePlan(parts)
-	s.ensureSums(parts, ncols)
-}
-
-// ensurePlan sizes the per-partition plan scratch (maxU, cur, plans), none of
-// which depend on ncols. The int32 planner sizes these before it knows ncols so
-// it can fill maxU in a first pass and derive ncols from the reduced global
-// maximum, dropping the former separate whole-block min/max scan.
+// ensurePlan sizes the per-partition scratch (sum0, maxU, cur, plans), none of
+// which depend on the number of parameter columns: the planner fills sum0 and
+// maxU first and derives the columns from them.
 func (s *Scratch) ensurePlan(parts int) {
-	if cap(s.maxU) < parts {
-		s.maxU = make([]uint64, parts)
-	}
-	s.maxU = s.maxU[:parts]
-	if cap(s.cur) < parts {
-		s.cur = make([]PartPlan, parts)
-	}
-	s.cur = s.cur[:parts]
-	if cap(s.plans) < parts {
-		s.plans = make([]PartPlan, parts)
-	}
+	s.sum0 = resize(s.sum0, parts)
+	s.maxU = resize(s.maxU, parts)
+	s.cur = resize(s.cur, parts)
+	s.plans = resize(s.plans, parts)
 }
 
-// ensureSums sizes the finest-order sums table (parts*ncols wide).
-func (s *Scratch) ensureSums(parts, ncols int) {
-	if cap(s.sums) < parts*ncols {
-		s.sums = make([]uint64, parts*ncols)
+// resize returns buf with length n, reallocated only when it is too small. The
+// contents are unspecified.
+func resize[T any](buf []T, n int) []T {
+	if cap(buf) < n {
+		return make([]T, n)
 	}
-	s.sums = s.sums[:parts*ncols]
+	return buf[:n]
+}
+
+// paramRange returns the Rice parameters [kLo, kHi] that choosePartition can
+// evaluate for any partition of any order, derived from the finest-order sums in
+// s.sum0. A partition with bit length est of its mean evaluates est-1 and est. The
+// mean of a merged partition lies between those of its two halves, and so does its
+// est, so the extremes of the finest order bound every coarser one. An empty first
+// partition (predOrder equal to the partition length) has no mean and is skipped.
+func (s *Scratch) paramRange(blockSize, predOrder, pmax int) (kLo, kHi int) {
+	estLo, estHi := maxParam5+1, 0
+	n := blockSize>>pmax - predOrder
+	for _, sum := range s.sum0 {
+		if n > 0 {
+			est := lenQuo(sum, uint64(n))
+			estLo, estHi = min(estLo, est), max(estHi, est)
+		}
+		n = blockSize >> pmax
+	}
+	kHi = min(estHi, maxParam5)
+	return min(max(estLo-1, 0), kHi), kHi
+}
+
+// mergeUpward folds the current order's parts partitions into parts/2 coarser ones
+// in place: adjacent columns and zigzag sums add, and the coarser maximum is the
+// larger of the two finer ones.
+func (s *Scratch) mergeUpward(parts, stride int) {
+	for p := range parts / 2 {
+		dst := s.sums[p*stride:][:stride]
+		a := s.sums[2*p*stride:][:stride]
+		b := s.sums[(2*p+1)*stride:][:stride]
+		for c := range dst {
+			dst[c] = a[c] + b[c]
+		}
+		s.sum0[p] = s.sum0[2*p] + s.sum0[2*p+1]
+		s.maxU[p] = max(s.maxU[2*p], s.maxU[2*p+1])
+	}
 }
 
 // feasiblePmax returns the largest feasible partition order for a block of the
@@ -268,8 +293,6 @@ func CostResidual64(res []int64, blockSize, predOrder, maxPartOrder int, sc *Scr
 // rescanning the residuals once per partition order; this is a decision-for-
 // decision reformulation of the older per-order rescan search, which the output
 // baseline in tools/quality pins for its signals.
-//
-//nolint:dupl // intentional: typed parallel of PlanResidualInt64
 func PlanResidualInt32(res []int32, blockSize, predOrder, maxPartOrder int, sc *Scratch) (bestPO int, plans []PartPlan, paramBits, totalBits int) {
 	pmax := feasiblePmax(blockSize, predOrder, maxPartOrder)
 	// Guard: po==0 itself must be feasible; otherwise fall back like the reference.
@@ -283,31 +306,32 @@ func PlanResidualInt32(res []int32, blockSize, predOrder, maxPartOrder int, sc *
 
 	P := 1 << pmax
 	sc.ensurePlan(P)
-	// finestMaxU fills sc.maxU[p] (the per-partition extreme the escape code needs)
-	// and returns the global max zigzag over res. That global value is exactly what
-	// a separate whole-block min/max scan produced: the finest partitions tile
-	// res[0:blockSize-predOrder] and zigzag is monotonic in magnitude, so reducing
-	// the per-partition maxima yields the same value, removing a full O(N) scan.
-	//
-	// Column count: only k in [est-1, est+2] is ever read, and est <= bits.Len64(maxU)
-	// over the whole block, so ncols = min(maxParam5, globalRaw+2)+1 covers every
-	// query while keeping the finest sums pass cheap for quiet signals.
-	globalMaxU := finestMaxU(sc, res, blockSize, predOrder, pmax)
-	kHi := min(bits.Len64(globalMaxU)+2, maxParam5)
-	ncols := kHi + 1
+	partLen := blockSize >> pmax
+	n, rest := partLen-predOrder, res
+	for p := range P {
+		sum, maxU := i32.ZigzagSumMax(rest[:n])
+		sc.sum0[p], sc.maxU[p] = sum, uint64(maxU)
+		rest, n = rest[n:], partLen
+	}
 
-	sc.ensureSums(P, ncols)
-	// No pre-zeroing: buildFinestSumsInt32 fully overwrites every sums row via
-	// partitionSums (which writes all ncols columns, even for empty partitions),
-	// unlike the int64 path below which accumulates with += and must be cleared.
-	buildFinestSumsInt32(sc, res, blockSize, predOrder, pmax, ncols)
-
-	return planFromTables(sc, blockSize, predOrder, pmax, kHi, ncols)
+	// Only the parameters that can win are priced, in groups of eight columns, the
+	// width of the kernel. RiceSums8 overwrites its row, so nothing is cleared.
+	kLo, kHi := sc.paramRange(blockSize, predOrder, pmax)
+	stride := (kHi - kLo + 8) &^ 7
+	sc.sums = resize(sc.sums, P*stride)
+	n, rest = partLen-predOrder, res
+	for p := range P {
+		row := sc.sums[p*stride:][:stride]
+		for c := 0; c < stride; c += 8 {
+			i32.RiceSums8((*[8]uint64)(row[c:]), rest[:n], uint(kLo+c), sc.sum0[p])
+		}
+		rest, n = rest[n:], partLen
+	}
+	return planFromTables(sc, blockSize, predOrder, pmax, kLo, kHi, stride)
 }
 
-// PlanResidualInt64 is the wide-path analogue of PlanResidualInt32 (zigzag64).
-//
-//nolint:dupl // intentional: typed parallel of PlanResidualInt32
+// PlanResidualInt64 is the wide-path analogue of PlanResidualInt32 (zigzag64), in
+// scalar code with exactly one column per parameter.
 func PlanResidualInt64(res []int64, blockSize, predOrder, maxPartOrder int, sc *Scratch) (bestPO int, plans []PartPlan, paramBits, totalBits int) {
 	pmax := feasiblePmax(blockSize, predOrder, maxPartOrder)
 	if blockSize-predOrder < 0 || blockSize == 0 {
@@ -318,39 +342,49 @@ func PlanResidualInt64(res []int64, blockSize, predOrder, maxPartOrder int, sc *
 		return riceFallbackPlan(sc, zz)
 	}
 
-	// See PlanResidualInt32: the largest zigzag64 in res is at the extreme residuals,
-	// so zigzag only the min and max instead of every element.
-	var globalMaxU uint64
-	if len(res) > 0 {
-		lo, hi := res[0], res[0]
-		for _, r := range res {
-			if r < lo {
-				lo = r
-			}
-			if r > hi {
-				hi = r
+	P := 1 << pmax
+	sc.ensurePlan(P)
+	partLen := blockSize >> pmax
+	n, rest := partLen-predOrder, res
+	for p := range P {
+		var sum, maxU uint64
+		for _, r := range rest[:n] {
+			u := zigzag64(r)
+			sum += u
+			maxU = max(maxU, u)
+		}
+		sc.sum0[p], sc.maxU[p] = sum, maxU
+		rest, n = rest[n:], partLen
+	}
+
+	kLo, kHi := sc.paramRange(blockSize, predOrder, pmax)
+	stride := kHi - kLo + 1
+	sc.sums = resize(sc.sums, P*stride)
+	n, rest = partLen-predOrder, res
+	for p := range P {
+		row := sc.sums[p*stride:][:stride]
+		clear(row) // accumulated with += below, and reused
+		for _, r := range rest[:n] {
+			// The & 63 masks are no-ops that let the compiler drop the
+			// oversized-shift guard.
+			u := zigzag64(r) >> (uint(kLo) & 63)
+			for c := range row {
+				row[c] += u >> (uint(c) & 63)
 			}
 		}
-		globalMaxU = max(zigzag64(lo), zigzag64(hi))
+		rest, n = rest[n:], partLen
 	}
-	kHi := min(bits.Len64(globalMaxU)+2, maxParam5)
-	ncols := kHi + 1
-
-	P := 1 << pmax
-	sc.ensure(P, ncols)
-	clear(sc.sums[:P*ncols]) // sums is accumulated with += and reused, so zero it first.
-	buildFinestTablesInt64(sc, res, blockSize, predOrder, pmax, ncols)
-
-	return planFromTables(sc, blockSize, predOrder, pmax, kHi, ncols)
+	return planFromTables(sc, blockSize, predOrder, pmax, kLo, kHi, stride)
 }
 
 // planFromTables runs the order-selection over the finest-order tables already
-// built into sc.sums/sc.maxU. It is type-independent: the only type-specific work
-// (zigzag of the residuals) happened in buildFinestTables*. It descends pmax..0,
-// merging upward between orders, and copies the winning order's plans into
+// built into sc.sums, sc.sum0 and sc.maxU, where sc.sums holds the parameters from
+// kLo on in rows of stride columns. It is type-independent: the only type-specific
+// work (zigzag of the residuals) happened while the tables were built. It descends
+// pmax..0, merging upward between orders, and copies the winning order's plans into
 // sc.plans via a separate working buffer (sc.cur) so a later, smaller order
 // cannot overwrite the chosen plans before they are returned.
-func planFromTables(sc *Scratch, blockSize, predOrder, pmax, kHi, ncols int) (bestPO int, plans []PartPlan, paramBits, totalBits int) {
+func planFromTables(sc *Scratch, blockSize, predOrder, pmax, kLo, kHi, stride int) (bestPO int, plans []PartPlan, paramBits, totalBits int) {
 	totalBits = int(^uint(0) >> 1)
 	for po := pmax; po >= 0; po-- {
 		parts := 1 << po
@@ -362,7 +396,7 @@ func planFromTables(sc *Scratch, blockSize, predOrder, pmax, kHi, ncols int) (be
 			if p == 0 {
 				n -= predOrder
 			}
-			cur[p] = choosePartition(sc.sums[p*ncols:p*ncols+ncols], sc.maxU[p], n, kHi)
+			cur[p] = choosePartition(sc.sums[p*stride:][:stride], sc.sum0[p], sc.maxU[p], n, kLo, kHi)
 			if !cur[p].escape && cur[p].param > maxK {
 				maxK = cur[p].param
 			}
@@ -379,7 +413,7 @@ func planFromTables(sc *Scratch, blockSize, predOrder, pmax, kHi, ncols int) (be
 		}
 		// Merge adjacent partition pairs into the next coarser table (in place).
 		if po > 0 {
-			mergeUpward(sc.sums, sc.maxU, parts, ncols)
+			sc.mergeUpward(parts, stride)
 		}
 	}
 	return bestPO, sc.plans, paramBits, totalBits
@@ -405,147 +439,26 @@ func riceFallbackPlan(sc *Scratch, zz []uint64) (bestPO int, bestPlans []PartPla
 	return 0, sc.plans, paramBits, 2 + 4 + paramBits + pl.payload
 }
 
-// finestMaxU fills sc.maxU[p] with each finest partition's max zigzag and returns
-// the global max zigzag over res. The per-partition maxU is the escape-code cost
-// input planFromTables needs; reducing those maxima (and folding any residual tail
-// beyond the partitioned region) reproduces exactly what PlanResidualInt32's former
-// separate whole-block min/max scan computed for ncols, so no second pass is needed.
+// choosePartition makes planPartition's choice for one partition from its
+// precomputed tables: sums[k-kLo] for k in kLo..kHi, the zigzag sum sum0, the
+// largest zigzag value maxU and the residual count n.
 //
-// zigzag is V-shaped (minimized at 0, monotonic in magnitude on each side), so a
-// partition's largest zigzag is reached at its most-negative or most-positive
-// residual; finding those two extremes and zigzagging only them avoids a zigzag per
-// residual. Byte-identical to max over all zigzags.
-func finestMaxU(sc *Scratch, res []int32, blockSize, predOrder, pmax int) uint64 {
-	P := 1 << pmax
-	partLen := blockSize >> pmax
-	idx := 0
-	var global uint64
-	for p := range P {
-		n := partLen
-		if p == 0 {
-			n -= predOrder
-		}
-		var mu uint64
-		if n > 0 {
-			// i32.MinMax returns the exact signed (min, max) of the partition via
-			// SIMD min/max (with a scalar fallback for short partitions), so the
-			// max zigzag is reached at one of the two extremes, byte-identical to
-			// the old inline scalar lo/hi scan.
-			lo, hi := i32.MinMax(res[idx : idx+n])
-			mu = max(zigzag(lo), zigzag(hi))
-		}
-		sc.maxU[p] = mu
-		if mu > global {
-			global = mu
-		}
-		idx += n
+// With est the bit length of the mean, planPartition searches est-1 to est+2, but
+// no k above est can win: the quotients sum(u>>est) add up to less than n, so each
+// step up costs n bits and saves fewer. The upper clamp caps k at maxParam5, as in
+// planPartition. Beyond that the clamps only matter if 64-bit zigzag sums wrapped,
+// which can put a merged est outside the range; the parameter is then poor but
+// valid.
+func choosePartition(sums []uint64, sum0, maxU uint64, n, kLo, kHi int) PartPlan {
+	if n <= 0 {
+		return PartPlan{}
 	}
-	// Fold any residual tail beyond the partitioned region (len(res) >
-	// blockSize-predOrder). Empty for every production caller, which passes res of
-	// exactly blockSize-predOrder; present only for synthetic over-length inputs.
-	// The tail affects only the returned global (hence ncols), never the stored
-	// per-partition maxU, matching the old whole-block scan exactly.
-	if idx < len(res) {
-		lo, hi := i32.MinMax(res[idx:])
-		if u := max(zigzag(lo), zigzag(hi)); u > global {
-			global = u
-		}
-	}
-	return global
-}
-
-// buildFinestSumsInt32 fills sc.sums[p*ncols : p*ncols+ncols] with row[k] =
-// Σ_j zigzag(part[j])>>k for each finest partition via SIMD partitionSums, fully
-// overwriting every row (empty partitions become zeros), so no caller-side
-// pre-zeroing is needed. The per-partition maxU is computed separately by
-// finestMaxU. Byte-identical to the scalar sums[base+k] += u>>k accumulation.
-func buildFinestSumsInt32(sc *Scratch, res []int32, blockSize, predOrder, pmax, ncols int) {
-	P := 1 << pmax
-	partLen := blockSize >> pmax
-	idx := 0
-	for p := range P {
-		n := partLen
-		if p == 0 {
-			n -= predOrder
-		}
-		row := sc.sums[p*ncols : p*ncols+ncols]
-		partitionSums(row, res[idx:idx+n])
-		idx += n
-	}
-}
-
-// buildFinestTablesInt64 is the wide-path analogue of the int32 finest-table pass,
-// reading int64 residuals and zigzagging with zigzag64. The int32 path splits sums
-// (buildFinestSumsInt32) and maxU (finestMaxU) into two passes so its global max can
-// drop a separate scan; the rarely-used wide path keeps both in one scalar loop,
-// computing maxU inline as it accumulates sums.
-func buildFinestTablesInt64(sc *Scratch, res []int64, blockSize, predOrder, pmax, ncols int) {
-	P := 1 << pmax
-	partLen := blockSize >> pmax
-	idx := 0
-	for p := range P {
-		n := partLen
-		if p == 0 {
-			n -= predOrder
-		}
-		// See buildFinestSumsInt32: row slice + & 63 mask drop the bounds check and
-		// oversized-shift guard from this hot loop. Byte-identical.
-		row := sc.sums[p*ncols : p*ncols+ncols]
-		var mu uint64
-		for j := range n {
-			u := zigzag64(res[idx+j])
-			if u > mu {
-				mu = u
-			}
-			for k := range row {
-				row[k] += u >> (uint(k) & 63)
-			}
-		}
-		sc.maxU[p] = mu
-		idx += n
-	}
-}
-
-// mergeUpward folds the current order's parts partitions into parts/2 coarser
-// partitions in place: adjacent sums columns add, and the coarser maxU is the max
-// of the two finer maxU. parts is the partition count of the order just evaluated.
-func mergeUpward(sums, maxU []uint64, parts, ncols int) {
-	half := parts / 2
-	for p := range half {
-		dst := p * ncols
-		a := (2 * p) * ncols
-		b := (2*p + 1) * ncols
-		for k := range ncols {
-			sums[dst+k] = sums[a+k] + sums[b+k]
-		}
-		maxU[p] = max(maxU[2*p+1], maxU[2*p])
-	}
-}
-
-// choosePartition reproduces planPartition+bestParam for one partition given its
-// precomputed sums[k] table (k in 0..kHi), its maxU, and its residual count n.
-func choosePartition(sums []uint64, maxU uint64, n, kHi int) PartPlan {
-	// bestParam windowed search, byte-identical to bestParam(zz).
-	est := 0
-	if n > 0 {
-		est = lenQuo(sums[0], uint64(n))
-	}
-	lo, hi := est-1, est+2
-	if lo < 0 {
-		lo = 0
-	}
-	if hi > maxParam5 {
-		hi = maxParam5
-	}
-	if lo > hi {
-		lo = hi
-	}
-	if hi > kHi {
-		hi = kHi // sums beyond kHi are unused; est+2 cannot exceed kHi by construction
-	}
+	est := lenQuo(sum0, uint64(n))
+	lo := min(max(est-1, kLo), kHi)
+	hi := min(max(est, kLo), kHi)
 	best, bestBits := 0, int64(^uint64(0)>>1)
 	for k := lo; k <= hi; k++ {
-		b := int64(sums[k]) + int64(n)*(1+int64(k))
+		b := int64(sums[k-kLo]) + int64(n)*(1+int64(k))
 		if b < bestBits {
 			bestBits, best = b, k
 		}
