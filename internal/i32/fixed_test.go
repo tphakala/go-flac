@@ -212,13 +212,17 @@ func TestFixedAbsSumsExtremes(t *testing.T) {
 	checkFixedAbsSums(t, src)
 }
 
-// checkFixedAbsSums compares FixedAbsSums with the oracle, starting from junk sums.
+// checkFixedAbsSums compares FixedAbsSums with the oracle. sums starts out as junk
+// with a guard word on either side.
 func checkFixedAbsSums(t *testing.T, src []int32) {
 	t.Helper()
-	got := [5]uint64{999, 999, 999, 999, 999}
-	FixedAbsSums(src, &got)
-	if want := fixedAbsSumsOracle(src); got != want {
-		t.Fatalf("n=%d: FixedAbsSums = %v, want %v", len(src), got, want)
+	got := [7]uint64{999, 999, 999, 999, 999, 999, 999}
+	FixedAbsSums(src, (*[5]uint64)(got[1:]))
+	want := [7]uint64{0: 999, 6: 999}
+	oracle := fixedAbsSumsOracle(src)
+	copy(want[1:], oracle[:])
+	if got != want {
+		t.Fatalf("n=%d: guard, sums, guard = %v, want %v", len(src), got, want)
 	}
 }
 
@@ -247,7 +251,9 @@ func TestFixedAbsSumsInRange(t *testing.T) {
 // make the 4th difference 16 times the magnitude, so eight vectors add up to
 // 2^32-128 in each lane at 2^25-1 and wrap to 0 at 2^25; 76 samples make nine
 // vectors. A single MinInt32 has to be noticed wherever it is: in the warm-up, in
-// the vector body or in the tail.
+// any of the AVX2 kernel's rounds of eight vectors, or in the tail. The other
+// samples are 1 so that every sum it enters leaves the int32 range, the 4th
+// difference that src[0] is part of included.
 func TestFixedAbsSumsBoundary(t *testing.T) {
 	for _, m := range []int32{1<<25 - 1, 1 << 25} {
 		src := make([]int32, 76)
@@ -257,9 +263,11 @@ func TestFixedAbsSumsBoundary(t *testing.T) {
 		}
 		checkFixedAbsSums(t, src)
 	}
-	rng := rand.New(rand.NewSource(13))
-	for i := range 40 {
-		src := randResiduals(rng, 40, 24)
+	src := make([]int32, 145) // 4 warm-up samples, 8+8+1 vectors, 5 in the tail
+	for i := range src {
+		for j := range src {
+			src[j] = 1
+		}
 		src[i] = math.MinInt32
 		checkFixedAbsSums(t, src)
 	}
