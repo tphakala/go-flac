@@ -445,10 +445,10 @@ func riceFallbackPlan(sc *Scratch, zz []uint64) (bestPO int, bestPlans []PartPla
 //
 // With est the bit length of the mean, planPartition searches est-1 to est+2, but
 // no k above est can win: the quotients sum(u>>est) add up to less than n, so each
-// step up costs n bits and saves fewer. The upper clamp caps k at maxParam5, as in
-// planPartition. Beyond that the clamps only matter if 64-bit zigzag sums wrapped,
-// which can put a merged est outside the range; the parameter is then poor but
-// valid.
+// step up costs n bits and saves fewer. The clamps keep k within 0 and maxParam5,
+// as in planPartition: est is 0 for a near-silent partition and can be 31 or more
+// for a loud one. Only 64-bit zigzag sums that wrapped can put a merged est below
+// kLo; the parameter is then poor but valid.
 func choosePartition(sums []uint64, sum0, maxU uint64, n, kLo, kHi int) PartPlan {
 	if n <= 0 {
 		return PartPlan{}
