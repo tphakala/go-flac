@@ -50,7 +50,7 @@ func decodeSubframe64(br *bitio.Reader, dst []int64, bps int) error {
 // so the later, route-dependent values are never returned. On the int32 path (bps
 // 24 or less) the check sees samples as stored: when LPCRestoreNarrowSafe fails,
 // i32.LPCRestore stores residual + int32(sum >> shift)
-// (internal/i32/lpc.go:127-128), so a shifted sum that leaves int32 wraps and can
+// (internal/i32/lpc.go:128-129), so a shifted sum that leaves int32 wraps and can
 // land back in range and pass. Whether every
 // kernel wraps it identically is NOT MEASURED. The 25 to 32 bit path restores
 // through lpc.RestoreLPC[int64] (internal/lpc/lpc.go:39), which stores the exact
