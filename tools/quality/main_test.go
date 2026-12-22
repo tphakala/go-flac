@@ -30,7 +30,7 @@ func TestSpeedClipsRejectsEmptyRecording(t *testing.T) {
 	if err := os.WriteFile(path, stream, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := speedClips([]string{path}); err == nil || !strings.Contains(err.Error(), path) {
-		t.Errorf("error %v does not name %s", err, path)
+	if _, err := speedClips([]string{path}); err == nil || err.Error() != path+": no audio samples" {
+		t.Errorf("error %v does not report %s as having no audio samples", err, path)
 	}
 }
