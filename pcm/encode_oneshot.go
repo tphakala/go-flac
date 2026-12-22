@@ -52,11 +52,11 @@ func EncodeInterleaved(w io.Writer, cfg Config, pcm []byte) error {
 // whose ctx is already done writes nothing. The stream is written to w as it is
 // encoded, so a later cancel can leave the start of a stream there: a header that
 // declares the full length, not yet patched on an io.WriteSeeker, and the whole
-// frames completed so far. A decoder rejects it if frames are missing; the caller
-// should discard it. A cancel that lands after the last check is not reported: the
-// stream on w is then complete and the call returns nil. On a plain io.Writer a
-// stream of whole blocks, or of none, is complete before it is closed, so the check
-// before closing is skipped there.
+// frames completed so far. Decoder and flac -t reject it if frames are missing, but
+// not every player does, so the caller should discard it. A cancel that lands after
+// the last check is not reported: the stream on w is then complete and the call
+// returns nil. On a plain io.Writer a stream of whole blocks, or of none, is complete
+// before it is closed, so the check before closing is skipped there.
 //
 // A bad Config, a pcm length that is not a whole number of samples, a nil w and a
 // nil ctx are reported before ctx is consulted.
