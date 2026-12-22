@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tphakala/go-flac/internal/bitio"
 	"github.com/tphakala/go-flac/internal/meta"
@@ -164,6 +165,9 @@ func speedClips(recordings []string) ([]*clip, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("%s: no audio samples", path)
+		}
 		clips = append(clips, &clip{name: filepath.Base(path), rate: info.SampleRate, bits: info.BitDepth, channels: info.Channels, pcm: data})
 	}
 	return clips, nil
@@ -196,7 +200,9 @@ func speedTable(md *bytes.Buffer, in *clip) ([]row, error) {
 			switch {
 			case err == nil:
 				r.Ratio = in.ratio(r.Bytes)
-				r.EncodeMBps, r.DecodeMBps = mb/enc.Seconds(), mb/dec.Seconds()
+				// A coarse clock can measure zero, and JSON has no infinity.
+				r.EncodeMBps = mb / max(enc, time.Microsecond).Seconds()
+				r.DecodeMBps = mb / max(dec, time.Microsecond).Seconds()
 				fmt.Fprintf(md, " %.4f, %.0f, %.0f |", r.Ratio, r.EncodeMBps, r.DecodeMBps)
 			case r.Encoder == goFLAC.name:
 				return nil, err
