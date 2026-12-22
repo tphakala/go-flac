@@ -127,3 +127,32 @@ func TestClosePreservesLeftoverForReuse(t *testing.T) {
 		t.Fatal("Close discarded the leftover backing array; a pooled encoder would reallocate it for every clip with a partial final block")
 	}
 }
+
+// TestEncodeInterleavedReuseAllocs checks that the one-shot on a reused encoder
+// allocates no more than the same stream through Reset, Write and Close: feeding it
+// block by block with context checks and hashing up front must cost no allocation,
+// and dropping the caller's tags on return must not defeat the buffer reuse.
+func TestEncodeInterleavedReuseAllocs(t *testing.T) {
+	cfg := Config{SampleRate: 44100, Channels: 2, BitDepth: 16, CompressionLevel: 5}
+	pcmBytes := genPCM(cfg, 3*encoderBlockSize+100)
+	enc := new(Encoder)
+	streaming := testing.AllocsPerRun(20, func() {
+		if err := enc.Reset(io.Discard, cfg); err != nil {
+			t.Fatalf("Reset: %v", err)
+		}
+		if _, err := enc.Write(pcmBytes); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if err := enc.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	})
+	oneShot := testing.AllocsPerRun(20, func() {
+		if err := encodeInterleaved(t.Context(), enc, io.Discard, cfg, pcmBytes); err != nil {
+			t.Fatalf("encodeInterleaved: %v", err)
+		}
+	})
+	if oneShot > streaming {
+		t.Errorf("one-shot allocates %.0f/op, Reset/Write/Close %.0f/op; want no more", oneShot, streaming)
+	}
+}

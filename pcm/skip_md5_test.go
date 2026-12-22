@@ -36,8 +36,8 @@ func encodeStreaming(t *testing.T, cfg Config, pcm []byte) []byte {
 
 // TestEncoderSkipMD5 pins that Config.SkipMD5 makes the streaming Encoder write the
 // all-zero STREAMINFO MD5 while leaving every other byte identical to a normal encode,
-// and that the default path still writes md5(input). Sabotage: dropping `|| cfg.SkipMD5`
-// from Encoder.init makes the encoder hash and patch a non-zero MD5, reddening this.
+// and that the default path still writes md5(input). Sabotage: dropping cfg.SkipMD5
+// from Encoder.prepare makes the encoder hash and patch a non-zero MD5, reddening this.
 func TestEncoderSkipMD5(t *testing.T) {
 	cfg := Config{SampleRate: 44100, BitDepth: 16, Channels: 2, CompressionLevel: 5}
 	pcm := genPCM(cfg, 4096*2+1500) // two full frames + a short final frame

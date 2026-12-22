@@ -286,7 +286,7 @@ func TestEncoderResetReleasesOversizedSeekTable(t *testing.T) {
 // TestEncoderResetRetainsCeilingSeekTableCap is the non-regression companion to
 // TestEncoderResetReleasesOversizedSeekTable: a points array reserved exactly at
 // the retention ceiling must be KEPT across reset so pooled reuse stays
-// allocation-free. It guards the strict '>' boundary in init: widening it to '>='
+// allocation-free. It guards the strict '>' boundary in prepare: widening it to '>='
 // would nil and reallocate the ceiling-sized array on every reset, a perf
 // regression the byte-identical seek-table reset tests would not catch.
 func TestEncoderResetRetainsCeilingSeekTableCap(t *testing.T) {
