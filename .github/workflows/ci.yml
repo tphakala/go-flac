@@ -95,8 +95,9 @@ jobs:
           fail_ci_if_error: false
 
       - name: Compression and speed report (Linux)
-        # Not a gate: TestBaseline is. This also runs after a failed test, when the
-        # table shows which signals and levels moved.
+        # Not a gate: TestBaseline is. This also runs after a failed test, to show
+        # which corpus signals changed in size or bytes, up to the first that fails its
+        # round trip.
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: go run ./tools/quality >> "$GITHUB_STEP_SUMMARY"
 

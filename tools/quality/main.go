@@ -1,8 +1,9 @@
 // Command quality reports how well go-flac compresses and how fast it runs. It
 // prints Markdown: the compression ratio of every corpus signal at every level
 // against the committed baseline, then ratio, encode speed and decode speed on a
-// longer clip, next to flac and ffmpeg when they are installed. Only the encoded
-// size is gated, by TestBaseline in this package; speed depends on the machine.
+// longer clip, next to flac and ffmpeg when they are installed. TestBaseline in this
+// package gates the encoded size and bytes. Speed is not gated, since it depends on
+// the machine.
 //
 // Usage:
 //
