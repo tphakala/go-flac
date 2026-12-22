@@ -12,10 +12,9 @@ const (
 	StereoFull
 )
 
-// Apodization selects the analysis window used for LPC. M3b ships a single
-// window (Tukey(0.5)); the enum exists so future windows can be added without
-// changing call sites. ApodTukey05 is the zero value so a zero Params defaults
-// to it.
+// Apodization selects the analysis window used for LPC. There is a single window,
+// Tukey(0.5); the enum exists so future windows can be added without changing call
+// sites. ApodTukey05 is the zero value so a zero Params defaults to it.
 type Apodization int
 
 const (

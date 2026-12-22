@@ -140,8 +140,8 @@ func FixedAbsSums(src []int32, sums *[5]uint64) {
 
 // FixedAbsSums64 is the int64 analogue of FixedAbsSums: it fills sums[order] with
 // the sum of |residual| of the order-th fixed predictor (order 0..4) in a single
-// pass, excluding the first `order` warmup samples. The body is replaced by a SIMD
-// kernel in a later task; this scalar form is the reference. Allocation-free.
+// pass, excluding the first `order` warmup samples. It is scalar: the wide path has
+// no SIMD kernel. Allocation-free.
 func FixedAbsSums64(src []int64, sums *[5]uint64) {
 	// Accumulate into a local array and store once at the end (see FixedAbsSums
 	// for the register-residency rationale).

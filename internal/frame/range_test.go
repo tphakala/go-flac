@@ -361,8 +361,7 @@ func rangeCases() []rangeCase {
 		{
 			// 200 fits 16 bits but not the 8 effective bits. A decoder that ignored the
 			// bad flag would rebuild l = r = 200 from sample 1, in range, because
-			// subframe.go returns at its range check (subframe.go:103) before the
-			// wasted-bits shift (subframe.go:118).
+			// decodeSubframeT returns at its range check before the wasted-bits shift.
 			name: "mid/side mid beyond effective width, derived in range", bits: 16, chCode: chMidSide, reject: true,
 			build: func(bw *bitio.Writer) {
 				writeRawFixed(bw, 8, 8, []int64{0}, step1(200))

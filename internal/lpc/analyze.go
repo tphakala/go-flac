@@ -46,7 +46,7 @@ func NewScratch(maxBlock, maxOrder int) *Scratch {
 }
 
 // TukeyWindow returns a length-n Tukey window with taper fraction alpha.
-// For alpha == 0.5 (the M3b default) the middle 50% is flat (weight 1) and
+// For alpha == 0.5 (the window the encoder uses) the middle 50% is flat (weight 1) and
 // each 25% end is a cosine taper. Weights are in [0, 1]. Special cases:
 // n <= 1 returns all ones; alpha <= 0 returns a rectangle; alpha >= 1 returns
 // a Hann window.

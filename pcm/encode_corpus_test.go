@@ -9,7 +9,7 @@ import (
 
 // TestReencodeSubsetCorpus decodes each subset file, re-encodes it with our
 // encoder at level 5, decodes the result, and checks the PCM round-trips. Files
-// whose bit depth is outside the M3 encoder scope (4..24) are skipped.
+// whose bit depth is outside 4..24 are skipped.
 func TestReencodeSubsetCorpus(t *testing.T) {
 	matches, _ := filepath.Glob(filepath.Join(corpusRoot, "subset", "*.flac"))
 	if len(matches) == 0 {

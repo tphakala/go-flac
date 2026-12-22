@@ -5,13 +5,13 @@ import (
 	"testing"
 )
 
-// TestEncodeSteadyStateAllocs is the M5a public-API allocation guard. It encodes
-// many full blocks through one pcm.Encoder writing to io.Discard and asserts that
-// the steady-state per-block allocation count stays at or below 2. The M5a work
-// moved every per-frame scratch buffer into a reused frame.Workspace, so a healthy
-// steady state allocates essentially nothing per block; the bound of 2 only allows
-// for unavoidable interface churn (e.g. io.Writer boxing). A regression that
-// reintroduces per-frame heap traffic will push this well above 2 and redden here.
+// TestEncodeSteadyStateAllocs is the public-API allocation guard. It encodes many
+// full blocks through one pcm.Encoder writing to io.Discard and asserts that the
+// steady-state per-block allocation count stays at or below 2. Every per-frame
+// scratch buffer lives in a reused frame.Workspace, so a healthy steady state
+// allocates essentially nothing per block; the bound of 2 only allows for unavoidable
+// interface churn (e.g. io.Writer boxing). A regression that reintroduces per-frame
+// heap traffic will push this well above 2 and redden here.
 //
 // testing.AllocsPerRun runs the function once to warm up before it starts counting,
 // so the first-frame buffer and apodization-window growth are not included in the

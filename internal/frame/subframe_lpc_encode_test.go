@@ -89,7 +89,7 @@ func TestWriteLPCRoundTrips(t *testing.T) {
 		t.Fatalf("subframe type code = %d, want %d (LPC order %d)", got, 31+plan.order, plan.order)
 	}
 
-	// Decode the subframe back through the real M2 decoder entry and compare.
+	// Decode the subframe back through the real decoder entry and compare.
 	br := bitio.NewReader(bytes.NewReader(data))
 	got := make([]int32, len(s))
 	if err := decodeSubframe(br, got, bps); err != nil {

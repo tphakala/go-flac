@@ -11,8 +11,8 @@ import (
 // allocates nothing per frame once the Workspace and bit writer are warm.
 // The channel data includes a low-bit noise term so wasted-bits is always 0,
 // which means shifted64 is never needed here; the test instead exercises the
-// costRes64 and l64/r64 workspace buffers introduced in Task 6. A separate path
-// through wasted>0 is covered by the padded-25x2 signal in tools/quality.
+// costRes64 and l64/r64 workspace buffers. A separate path through wasted>0 is
+// covered by the padded-25x2 signal in tools/quality.
 func TestWorkspaceWideNoAlloc(t *testing.T) {
 	const bs = 4096
 	ws := NewWorkspace(bs, 2, 12)

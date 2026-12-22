@@ -623,7 +623,7 @@ func (e *Encoder) Close() error {
 		}
 		if used < e.seekMaxPoints {
 			// Shrink the SEEKTABLE block to the used points and grow PADDING to keep
-			// the audio offset fixed (spec section 4.4).
+			// the audio offset fixed.
 			if _, err := e.ws.Seek(e.seekBodyOff-4, io.SeekStart); err != nil {
 				return fmt.Errorf("go-flac/pcm: Close: seek to SEEKTABLE header: %w", err)
 			}
@@ -633,7 +633,7 @@ func (e *Encoder) Close() error {
 			if _, err := e.ws.Seek(e.seekBodyOff+int64(used*meta.SeekPointBytes), io.SeekStart); err != nil {
 				return fmt.Errorf("go-flac/pcm: Close: seek to PADDING: %w", err)
 			}
-			padLen := (e.seekMaxPoints - used) * meta.SeekPointBytes // (N-used)*18, exact (spec section 4.4)
+			padLen := (e.seekMaxPoints - used) * meta.SeekPointBytes // (N-used)*18, exact
 			if _, err := e.ws.Write(meta.EncodeBlockHeader(true, meta.TypePadding, padLen)); err != nil {
 				return fmt.Errorf("go-flac/pcm: Close: write PADDING header: %w", err)
 			}

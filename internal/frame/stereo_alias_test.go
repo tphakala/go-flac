@@ -7,13 +7,12 @@ import (
 	flac "github.com/tphakala/go-flac"
 )
 
-// TestStereoCandidateRoundTrip guards the per-candidate carried scratch added in
-// M5a Task 4. Every stereo frame plans all four candidates (L, R, M, S) into the
-// four workspace slots regardless of which decorrelation mode wins, so any slot
-// that shares backing storage with another would corrupt the carried residuals or
-// plan and break the round-trip. The richest path (StereoFull + exhaustive fixed +
-// LPC) is exercised at both bps 16 (encodeStereo, int32 slots) and bps 25
-// (encodeStereo64, int64 slots).
+// TestStereoCandidateRoundTrip guards the per-candidate carried scratch. Every
+// stereo frame plans all four candidates (L, R, M, S) into the four workspace slots
+// regardless of which decorrelation mode wins, so any slot that shares backing
+// storage with another would corrupt the carried residuals or plan and break the
+// round-trip. The richest path (StereoFull + exhaustive fixed + LPC) is exercised at
+// both bps 16 (encodeStereo, int32 slots) and bps 25 (encodeStereo64, int64 slots).
 func TestStereoCandidateRoundTrip(t *testing.T) {
 	const bs = 4096
 	p := Params{Stereo: StereoFull, MaxPartitionOrder: 6, ExhaustiveFixed: true, MaxLPCOrder: 12, LPCPrecision: 15}
