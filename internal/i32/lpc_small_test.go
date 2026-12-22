@@ -281,10 +281,14 @@ func TestLPCRestoreSmallOrder_Random(t *testing.T) {
 // LPCRestore, so it covers the per-architecture scalar routing and lpcRestoreI32 on
 // every build variant (amd64, arm64 and the generic fallback). Under
 // GODEBUG=cpu.avx2=off it also covers the amd64 fallback: the unrolled kernels
-// through maxScalarKernelOrder and lpcRestoreGo above them.
+// through maxScalarKernelOrder and lpcRestoreGo above them. The orders past
+// maxLPCRestoreOrder must take the pure-Go path everywhere: the first needs one
+// vector group more than the NEON kernel has, the last overruns the coefficient
+// array on amd64. benchLPCCoeffs has no zero coefficient at these orders, so a
+// dropped tap changes the output.
 func TestLPCRestoreDispatch_ParityWithGo(t *testing.T) {
-	for order := 1; order <= maxLPCRestoreOrder; order++ {
-		coeffs := smallCoeffFamilies[0].coeffs(order)
+	for order := 1; order <= maxLPCRestoreOrder+5; order++ {
+		coeffs := benchLPCCoeffs(order)
 		for _, n := range lpcSizes {
 			res := make([]int32, n)
 			fillLPCSamples(res)
