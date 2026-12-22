@@ -59,7 +59,8 @@ func TestLPCRestoreSIMD_ParityWithGo(t *testing.T) {
 
 // TestLPCRestoreSIMD_Gate forces the CPU gate off and checks that no order is
 // reported as SIMD or runs a SIMD kernel, and that LPCRestore still restores every
-// order. Nothing else runs the fallback on arm64, where every CPU has NEON.
+// order. Nothing else runs the fallback at orders 1 to 32 on arm64, where every CPU
+// has NEON.
 func TestLPCRestoreSIMD_Gate(t *testing.T) {
 	saved := hasRestoreSIMD
 	hasRestoreSIMD = false
