@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 	"testing"
 
 	flac "github.com/tphakala/go-flac"
 	"github.com/tphakala/go-flac/internal/bitio"
 	"github.com/tphakala/go-flac/internal/crc"
+	"github.com/tphakala/go-flac/internal/frame"
 	"github.com/tphakala/go-flac/internal/meta"
 )
 
@@ -156,7 +159,6 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 32, TotalSamples: c.total}
 			var b bytes.Buffer
-			// The largest max frame size starts the probe at its full window.
 			if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, rangeFrameSamples, rangeFrameSamples, 0, 1<<24-1)); err != nil {
 				t.Fatal(err)
 			}
@@ -174,6 +176,52 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 			if c.target == rangeFrameSamples {
 				if v := readChan0(t, dec, 1, 32); v <= maxProbeWindow {
 					t.Fatalf("first sample = %d, want the oversized residual", v)
+				}
+			}
+		})
+	}
+}
+
+// smallFrameStream builds an unknown-length 16-bit mono stream of frames CONSTANT frames
+// of rangeFrameSamples samples each, about 13 bytes per frame. Every sample is value.
+func smallFrameStream(t *testing.T, frames, maxFrame int, value int32) []byte {
+	t.Helper()
+	si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 16}
+	var b bytes.Buffer
+	if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, rangeFrameSamples, rangeFrameSamples, 0, maxFrame)); err != nil {
+		t.Fatal(err)
+	}
+	ch := [][]int32{slices.Repeat([]int32{value}, rangeFrameSamples)}
+	bw, ws := bitio.NewWriter(), new(frame.Workspace)
+	for num := range frames {
+		bw.Reset()
+		b.Write(frame.EncodeFrame(bw, ws, frame.Params{}, si, ch, uint64(num)))
+	}
+	return b.Bytes()
+}
+
+// TestSeekReadsSmallFramesOnce pins that the forward scan of a seek steps through the
+// bytes it has already read, instead of reading a new window for each frame it passes.
+// The second row also needs a limit on the first window: its max frame size asks for one
+// that holds the whole stream, and every halving step would read up to its end.
+func TestSeekReadsSmallFramesOnce(t *testing.T) {
+	for _, c := range []struct{ maxFrame, frames int }{
+		{16, 20000},
+		{1<<24 - 1, 160000},
+	} {
+		t.Run(fmt.Sprintf("max frame size %d", c.maxFrame), func(t *testing.T) {
+			stream := smallFrameStream(t, c.frames, c.maxFrame, 1)
+			src := &readCountingSeeker{Reader: bytes.NewReader(stream)}
+			dec := mustDecoder(t, src)
+			total := int64(c.frames) * rangeFrameSamples
+			for _, target := range []int64{rangeFrameSamples, total / 2, total + 1} {
+				src.bytes = 0
+				landed, err := dec.SeekToSample(target)
+				if want := min(target, total); err != nil || landed != want {
+					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, want)
+				}
+				if limit := 4 * len(stream); src.bytes > limit {
+					t.Errorf("SeekToSample(%d) read %d bytes of a %d-byte stream, want at most %d", target, src.bytes, len(stream), limit)
 				}
 			}
 		})

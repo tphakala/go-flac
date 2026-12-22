@@ -8,17 +8,20 @@ import (
 	"testing"
 )
 
-// readCountingSeeker counts Read calls on a seekable in-memory source, so a test
-// can see how many requests the decoder's buffered reader issues. Seeks are
-// forwarded untouched and are not counted.
+// readCountingSeeker counts Read calls and the bytes they return on a seekable
+// in-memory source, so a test can see how many requests the decoder's buffered reader
+// issues and how much a seek reads. Seeks are forwarded untouched and are not counted.
 type readCountingSeeker struct {
 	*bytes.Reader
 	reads int
+	bytes int
 }
 
 func (c *readCountingSeeker) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
 	c.reads++
-	return c.Reader.Read(p)
+	c.bytes += n
+	return n, err
 }
 
 // TestDecoderReadsSourceInLargeBlocks pins the decoder's source read size. The

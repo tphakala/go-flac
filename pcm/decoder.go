@@ -39,7 +39,8 @@ type Decoder struct {
 
 	frame      frame.Frame
 	probeFrame frame.Frame  // scratch frame decoded by seek probes
-	probeBuf   []byte       // reusable seek-probe read buffer
+	probeBuf   []byte       // bytes the last seek probe read, emptied when a seek starts; reused
+	probeOff   int64        // absolute byte offset of probeBuf[0]
 	resyncR    bitio.Reader // reusable scratch reader for the resync scan (avoids per-probe alloc)
 	buf        []byte       // packed PCM backing buffer, reused across frames
 	pending    []byte       // unread window into buf
@@ -251,7 +252,7 @@ func (d *Decoder) init(op string, r io.Reader) error {
 // clearStream clears every per-stream field so nothing from a previous stream (or a
 // partially parsed failed one) can leak into this decode. It leaves br and md5 alone.
 // The reused buffers (frame, probeFrame, probeBuf, resyncR, buf) carry no cross-stream
-// meaning: each is fully rewritten before it is read.
+// meaning: each is emptied or fully rewritten before it is read.
 func (d *Decoder) clearStream() {
 	d.info = flac.StreamInfo{}
 	d.bytesPS = 0
@@ -325,13 +326,23 @@ func (d *Decoder) Tags() []flac.Tag {
 // the per-frame and resync readers keep the bitio default.
 const streamReadBlock = 64 << 10 // 64 KiB
 
-// probeChunkDefault sizes seek-probe reads when STREAMINFO max frame size is unknown.
-const probeChunkDefault = 1 << 18 // 256 KiB
+// The first read of a seek probe asks for two frames of the STREAMINFO max frame size,
+// which hold a whole frame wherever the probe starts, or for probeChunkDefault bytes when
+// that size is unknown. The size is an unchecked claim of the stream, so it is only a
+// hint, kept between probeChunkMin and probeChunkMax: one that is too large costs at most
+// 1 MiB per read, and one that is too small costs further reads, because the window
+// doubles while a frame does not fit. probeChunkMin is also the byte range searchFrame
+// scans forward, so one or two reads normally serve that scan.
+const (
+	probeChunkMin     = 1 << 16 // 64 KiB
+	probeChunkDefault = 1 << 18 // 256 KiB
+	probeChunkMax     = 1 << 20 // 1 MiB
+)
 
-// maxProbeWindow caps a single seek-probe read. A real FLAC frame is far smaller, so
-// this bounds what a probe buffers if a malformed STREAMINFO max frame size or a crafted
-// truncated frame would otherwise drive the probe window to the whole stream. A frame
-// that does not fit is left to decodeAt, which like Read buffers all of it.
+// maxProbeWindow caps the doubling of a seek-probe read. A real FLAC frame is far smaller,
+// so this bounds what a probe buffers if a frame that seems to run on would otherwise
+// drive the probe window to the whole stream. A frame that does not fit is left to
+// decodeAt, which like Read buffers all of it.
 const maxProbeWindow = 1 << 24 // 16 MiB
 
 // SeekToSample positions the decoder so the next Read/WriteTo yields audio starting at
@@ -388,6 +399,7 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 	if total := int64(d.info.TotalSamples); total > 0 && sampleIndex >= total {
 		return d.seekToEnd(total)
 	}
+	d.probeBuf = d.probeBuf[:0] // the source may have changed since the last seek read it
 	if d.nominalBlock <= 0 {
 		// STREAMINFO did not record a max block size (MaxBlock == 0). Discover the
 		// fixed-blocksize nominal block size from the first frame so frame numbers map to
@@ -449,7 +461,7 @@ type foundFrame struct {
 // target, and only a probe at lo gives a verdict, so a wrong hi costs time, not
 // correctness.
 func (d *Decoder) searchFrame(target int64) (found foundFrame, ok bool, err error) {
-	const linearWindow = 1 << 16 // bytes; below this, scan forward frame by frame
+	const linearWindow = probeChunkMin // bytes; below this, scan forward frame by frame
 	lo, hi := d.narrowBySeekTable(target, d.audioStart, d.streamEnd)
 	narrowed := lo > d.audioStart // by a point not yet shown to lie before target
 	var end int64                 // end sample of the last good frame passed
@@ -543,9 +555,22 @@ func (d *Decoder) firstSample(fr *frame.Frame) int64 {
 // the frame's position; FrameNotFound when no frame starts between b and the end of the
 // source; or FrameTruncated when one may start there but is incomplete, because the
 // source or a window of maxProbeWindow bytes ends inside it. It does not disturb d.br.
+//
+// It looks first in the bytes the previous probe of this seek read, so a forward scan
+// does not read them again for every frame. Only a whole frame found there counts: what
+// is missing or cut there may go on in the source, so any other result comes from a read
+// at b.
 func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error) {
-	window := max(int64(2*d.maxFrame), probeChunkDefault)
-	window = min(window, maxProbeWindow)
+	if off := b - d.probeOff; off >= 0 && off < int64(len(d.probeBuf)) {
+		s, consumed, found := frame.FindNextFrame(&d.resyncR, d.probeBuf[off:], d.info, &d.probeFrame)
+		if found == frame.FrameFound {
+			return d.probed(b + int64(s+consumed)), frame.FrameFound, nil
+		}
+	}
+	window := int64(probeChunkDefault)
+	if d.maxFrame > 0 {
+		window = min(max(2*int64(d.maxFrame), probeChunkMin), probeChunkMax)
+	}
 	for b < d.streamEnd {
 		n := min(d.streamEnd-b, window)
 		if _, err = d.rs.Seek(b, io.SeekStart); err != nil {
@@ -560,6 +585,7 @@ func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error
 			return foundFrame{}, frame.FrameNotFound, rerr
 		}
 		buf = buf[:rn] // only the bytes actually read; the reused buffer tail is stale
+		d.probeBuf, d.probeOff = buf, b
 		// A short read means the source ended before the measured streamEnd (truncated
 		// since NewDecoder measured it), so this is the physical end of the stream.
 		atEnd := b+int64(rn) >= d.streamEnd || int64(rn) < n
