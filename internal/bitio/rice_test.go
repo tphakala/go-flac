@@ -203,7 +203,7 @@ func riceStream(skip, k uint) ([]byte, []ricePart) {
 	runs(k)
 	if k >= 24 {
 		folded(k, 0, 1<<32-1)
-		folded(k, 1<<32)
+		folded(k, 1<<32, 0)
 		folded(k, 1<<32-2, 1<<32+1)
 	}
 	runs((k*7+5)%31, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65)
