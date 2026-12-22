@@ -14,6 +14,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -62,11 +63,20 @@ func main() {
 	}
 }
 
+// run prints the report. When a part fails, the tables before it are printed as well
+// as the error returned.
 func run(out io.Writer, jsonPath string, recordings []string) error {
 	var md bytes.Buffer
+	err := build(&md, jsonPath, recordings)
+	_, werr := md.WriteTo(out)
+	return errors.Join(err, werr)
+}
+
+// build writes the Markdown to md and, when jsonPath is set, the JSON to that file.
+func build(md *bytes.Buffer, jsonPath string, recordings []string) error {
 	rep := report{Platform: fmt.Sprintf("%s %s/%s", runtime.Version(), runtime.GOOS, runtime.GOARCH)}
-	fmt.Fprintf(&md, "# go-flac compression and speed\n\n%s\n\n", rep.Platform)
-	rows, err := corpusTable(&md)
+	fmt.Fprintf(md, "# go-flac compression and speed\n\n%s\n\n", rep.Platform)
+	rows, err := corpusTable(md)
 	if err != nil {
 		return err
 	}
@@ -76,7 +86,7 @@ func run(out io.Writer, jsonPath string, recordings []string) error {
 		return err
 	}
 	for _, in := range clips {
-		rows, err := speedTable(&md, in)
+		rows, err := speedTable(md, in)
 		if err != nil {
 			return err
 		}
@@ -91,8 +101,7 @@ func run(out io.Writer, jsonPath string, recordings []string) error {
 			return err
 		}
 	}
-	_, err = md.WriteTo(out)
-	return err
+	return nil
 }
 
 // corpusTable prints the ratio of every corpus signal at every level, with the
