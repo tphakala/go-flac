@@ -348,9 +348,10 @@ const maxProbeWindow = 1 << 24 // 16 MiB
 // good frame it passed: flac.ErrTruncatedStream when the source ends there and
 // TotalSamples is known, that and io.ErrUnexpectedEOF when it ends inside the frame
 // there, and flac.ErrCRCMismatch, flac.ErrUnsupported or flac.ErrSampleOutOfRange when
-// that frame is damaged. Damage can also make a frame seem to run past the end of the
-// source, which is what a cut frame looks like: a seek that meets one can fail even when
-// good frames follow it.
+// that frame is damaged. With TotalSamples known, bytes there that are no frame, such as
+// a tag, also give flac.ErrUnsupported. Damage can also make a frame seem to run past the
+// end of the source, which is what a cut frame looks like: a seek that meets one can fail
+// even when good frames follow it.
 //
 // An unknown-length stream cannot show that frames are missing, so a target past its
 // last good frame normally positions at the end of that frame. The seek fails instead
