@@ -22,9 +22,9 @@ func ReadRice[T ~int32 | ~int64](r *Reader, dst []T, k uint) (over bool, err err
 		if len(dst) == 0 {
 			return high != 0, nil
 		}
-		// The next symbol is cut by the end of the block, is longer than the
-		// accumulator can hold, or the stream ends in it. The general calls refill the
-		// block and report any error.
+		// The bulk loop ran short of buffered bytes, or met a symbol longer than the
+		// accumulator can hold. The general calls read that one symbol, refill the block
+		// when it runs out, and report any error.
 		q, err := r.ReadUnary()
 		if err != nil {
 			return false, err
@@ -39,12 +39,13 @@ func ReadRice[T ~int32 | ~int64](r *Reader, dst []T, k uint) (over bool, err err
 	}
 }
 
-// readRiceBuffered decodes symbols into dst for as long as each one lies whole in
-// the block, and returns how many it decoded. high is nonzero when a folded value
-// was 2^32 or more. It never reads from the source and never fails: it stops in
-// front of a symbol it cannot finish and leaves the Reader there, so the general
-// path meets the end of the stream at the same symbol, with the same bits left, as
-// it would without this loop.
+// readRiceBuffered tops up the accumulator while 8 or more bytes of the block are
+// left to load, decodes into dst every symbol that fits in it after each top-up, and
+// returns how many it decoded. It stops early at a symbol longer than a topped-up
+// accumulator. high is nonzero when a folded value was 2^32 or more. It never reads
+// from the source and never fails: it leaves the Reader in front of the first symbol
+// it did not decode, so the general path meets the end of the stream at the same
+// symbol, with the same bits left, as it would without this loop.
 //
 // The accumulator is refilled with 8 bytes at once, but only the whole bytes that fit
 // are counted in nbits. The bits below nbits are then a preview of the next byte.
