@@ -329,28 +329,39 @@ const streamReadBlock = 64 << 10 // 64 KiB
 const probeChunkDefault = 1 << 18 // 256 KiB
 
 // maxProbeWindow caps a single seek-probe read. A real FLAC frame is far smaller, so
-// this bounds memory if a malformed STREAMINFO max frame size or a crafted truncated
-// frame would otherwise drive the probe window to the whole stream.
+// this bounds what a probe buffers if a malformed STREAMINFO max frame size or a crafted
+// truncated frame would otherwise drive the probe window to the whole stream. A frame
+// that does not fit is left to decodeAt, which like Read buffers all of it.
 const maxProbeWindow = 1 << 24 // 16 MiB
-
-// errSeekFrameCut is the seek failure for a target the source cuts off partway
-// through a frame. It wraps io.ErrUnexpectedEOF as decodeNextFrame does for the
-// same cut, and is a package value so a failed seek allocates no error.
-var errSeekFrameCut = fmt.Errorf("%w: %w", flac.ErrTruncatedStream, io.ErrUnexpectedEOF)
 
 // SeekToSample positions the decoder so the next Read/WriteTo yields audio starting at
 // sampleIndex. It requires the source to be an io.Seeker. It returns the sample index
-// positioned at (== sampleIndex on success). Seeking to or past a known TotalSamples,
-// or past the last frame of an unknown-length stream, positions at end-of-stream and
-// returns the stream's total sample count (the next read is io.EOF). A negative index
-// returns ErrInvalidSeek; a non-seekable source returns ErrSeekUnsupported.
+// positioned at, which is sampleIndex unless one of the cases below applies. Seeking to
+// or past a known TotalSamples, or past the last frame of an unknown-length stream,
+// positions at end-of-stream and returns the stream's total sample count (the next read
+// is io.EOF). A negative index returns ErrInvalidSeek; a non-seekable source returns
+// ErrSeekUnsupported.
 //
-// When the source ends inside a frame, after its first two bytes, a seek below any known
-// TotalSamples whose target lies in that frame (or, for an unknown-length stream,
-// anywhere past the last complete frame) returns an error wrapping
-// flac.ErrTruncatedStream and io.ErrUnexpectedEOF. A target in an earlier, complete
-// frame still lands, and reading on reports the truncation when it reaches the cut
-// frame.
+// When the frame that holds sampleIndex is damaged or missing, the seek lands on the
+// next good frame it finds and returns that frame's first sample, which is past
+// sampleIndex. When it finds none, it fails with an error for what comes after the last
+// good frame it passed: flac.ErrTruncatedStream when the source ends there and
+// TotalSamples is known, that and io.ErrUnexpectedEOF when it ends inside the frame
+// there, and flac.ErrCRCMismatch, flac.ErrUnsupported or flac.ErrSampleOutOfRange when
+// that frame is damaged. With TotalSamples known, bytes there that are no frame, such as
+// a tag, also give flac.ErrUnsupported. Damage can also make a frame seem to run past the
+// end of the source, which is what a cut frame looks like: a seek that meets one can fail
+// even when good frames follow it.
+//
+// An unknown-length stream cannot show that frames are missing, so a target past its
+// last good frame normally positions at the end of that frame. The seek fails instead
+// when the source ends inside a later frame, after its first two bytes, or when a
+// damaged frame whose sync code is intact directly follows the last good one. Other
+// trailing bytes, such as a tag, are ignored unless they look like a cut frame.
+//
+// A target in an earlier, good frame still lands. Reading on from there reports a cut or
+// damaged frame when it gets to it, but missing frames read as a plain io.EOF, because a
+// seek turns the end-of-stream checks off.
 //
 // A seek whose target lies in a frame that declares a sample rate, channel count or bit
 // depth other than STREAMINFO fails with an error wrapping flac.ErrStreamInfoMismatch,
@@ -361,8 +372,8 @@ var errSeekFrameCut = fmt.Errorf("%w: %w", flac.ErrTruncatedStream, io.ErrUnexpe
 //
 // A seek that fails after those two argument checks leaves the decoder in a hard-failed
 // state, whether the failure came from the source (an I/O error while probing) or from
-// the stream itself (a frame that will not decode at the landing offset, or a frame the
-// source cuts short). The error is sticky, so a subsequent Read or WriteTo returns it
+// the stream itself (a missing, cut or damaged frame, or one that disagrees with
+// STREAMINFO). The error is sticky, so a subsequent Read or WriteTo returns it
 // rather than resuming from an indeterminate position. Retrying the seek, once the
 // condition that caused it is gone, clears the state. ErrInvalidSeek and
 // ErrSeekUnsupported are argument and capability errors that touch no state, so they
@@ -385,18 +396,14 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 			return d.seekFailed(err)
 		}
 	}
-	lo, hi := d.audioStart, d.streamEnd
-	if len(d.seekPoints) > 0 {
-		lo, hi = d.narrowBySeekTable(sampleIndex, lo, hi)
-	}
-	landStart, fs, endSample, err := d.searchFrame(sampleIndex, lo, hi)
+	fr, ok, err := d.searchFrame(sampleIndex)
 	if err != nil {
 		return d.seekFailed(err)
 	}
-	if landStart < 0 { // target is past the true end of an unknown-length stream
-		return d.seekToEnd(endSample)
+	if !ok { // past the last frame of an unknown-length stream
+		return d.seekToEnd(fr.next)
 	}
-	landed, err := d.land(landStart, sampleIndex, fs)
+	landed, err := d.land(fr, sampleIndex)
 	if err != nil {
 		return d.seekFailed(err)
 	}
@@ -409,8 +416,8 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 }
 
 // seekFailed marks the decoder unusable after a seek failed part-way, and returns the
-// error for SeekToSample to propagate. Every stage past the argument checks (the probes
-// and the landing decode) repositions the shared d.rs cursor, so on failure d.br's
+// error for SeekToSample to propagate. Every stage past the argument checks (the search
+// and the landing) repositions the shared d.rs cursor, so on failure d.br's
 // buffered bytes and logical position no longer correspond to the source, and d.pending
 // may hold samples from the abandoned position. A caller that treats the seek error as
 // non-fatal and reads on would otherwise resume from the wrong offset and get silently
@@ -425,61 +432,102 @@ func (d *Decoder) seekFailed(err error) (int64, error) {
 	return 0, err
 }
 
-// searchFrame returns the byte offset and first sample of the frame containing target.
-// landStart < 0 means the source ends cleanly with no frame at or after lo containing
-// target; endSample is then the end of the last frame the linear scan decoded (0 if it
-// decoded none). A frame the source ends inside, after its first two bytes, returns
-// errSeekFrameCut.
-func (d *Decoder) searchFrame(target, lo, hi int64) (landStart, fs, endSample int64, err error) {
+// foundFrame locates the frame a seek last decoded into d.probeFrame.
+type foundFrame struct {
+	end         int64 // absolute byte offset just past the frame
+	first, next int64 // the frame holds samples first to next-1
+}
+
+// searchFrame finds the frame that contains target, or the next good frame it can find
+// when that one is damaged or missing, and leaves it decoded in d.probeFrame. ok is false
+// when target lies past the end of an unknown-length stream; found.next is then the end
+// sample of the last good frame (0 when there is none). When neither the probes nor
+// decodeAt find a good frame, it returns the error of decodeAt.
+//
+// The search halves the byte range by probing its midpoint and, once the range is small,
+// scans forward from lo. lo only ever moves past good frames that end at or before
+// target, and only a probe at lo gives a verdict, so a wrong hi costs time, not
+// correctness.
+func (d *Decoder) searchFrame(target int64) (found foundFrame, ok bool, err error) {
 	const linearWindow = 1 << 16 // bytes; below this, scan forward frame by frame
-	for hi-lo > linearWindow {
-		mid := lo + (hi-lo)/2
-		start, end, res, perr := d.probe(mid)
-		if perr != nil {
-			return 0, 0, 0, perr
-		}
-		if res != frame.FrameFound { // no complete frame in [mid, hi): search lower
-			hi = mid
-			continue
-		}
-		f := d.firstSample(&d.probeFrame)
-		switch {
-		case f > target:
-			if start >= hi {
-				hi = mid // [mid, hi) holds no frame; the target frame is below mid
-			} else {
-				hi = start
-			}
-		case target >= f+int64(d.probeFrame.BlockSize):
-			lo = end
-		default:
-			return start, f, 0, nil
-		}
-	}
-	// Linear scan the small remaining window.
-	b := lo
+	lo, hi := d.narrowBySeekTable(target, d.audioStart, d.streamEnd)
+	narrowed := lo > d.audioStart // by a point not yet shown to lie before target
+	var end int64                 // end sample of the last good frame passed
 	for {
-		start, end, res, perr := d.probe(b)
-		if perr != nil {
-			return 0, 0, 0, perr
+		b := lo
+		if hi-lo > linearWindow {
+			b += (hi - lo) / 2
 		}
-		if res == frame.FrameTruncated { // the source ends inside this frame
-			return 0, 0, 0, errSeekFrameCut
+		fr, res, err := d.probe(b)
+		if err != nil {
+			return foundFrame{}, false, err
 		}
-		if res != frame.FrameFound { // reached EOF without containing frame: target is past the true end
-			return -1, 0, endSample, nil
+		if res != frame.FrameFound || fr.first > target {
+			if b > lo {
+				hi = b // the frame holding target, if there is one, starts below b
+				continue
+			}
+			if narrowed {
+				// A SEEKTABLE is untrusted: its point may lie past the target frame, so
+				// search the whole audio range before giving a verdict.
+				lo, hi, narrowed = d.audioStart, d.streamEnd, false
+				continue
+			}
 		}
-		f := d.firstSample(&d.probeFrame)
-		endSample = f + int64(d.probeFrame.BlockSize)
-		switch {
-		case f <= target && target < endSample:
-			return start, f, 0, nil
-		case f > target: // overshot (rare): land at this frame's first sample
-			return start, f, 0, nil
-		default:
-			b = end
+		if res != frame.FrameFound {
+			fr, err = d.decodeAt(lo)
+			if res == frame.FrameNotFound && d.info.TotalSamples == 0 &&
+				(errors.Is(err, flac.ErrTruncatedStream) || errors.Is(err, frame.ErrNoSync)) {
+				// Nothing is left at lo, or bytes that are no frame, such as a tag.
+				return foundFrame{next: end}, false, nil
+			}
+			if err != nil {
+				return foundFrame{}, false, err
+			}
 		}
+		if target < fr.next {
+			return fr, true, nil
+		}
+		lo, end, narrowed = fr.end, fr.next, false
 	}
+}
+
+// decodeAt strictly decodes the frame at absolute offset b into d.probeFrame. Its error
+// is flac.ErrTruncatedStream when the source holds nothing at b, and otherwise the one
+// Read reports for the bytes there. It decodes through d.br, so unlike probe it has no
+// limit on the frame size; what it buffers is bounded by the bytes the source holds.
+func (d *Decoder) decodeAt(b int64) (foundFrame, error) {
+	if b >= d.streamEnd { // do not chase a source that grew since it was measured
+		return foundFrame{}, flac.ErrTruncatedStream
+	}
+	if err := d.moveReader(b); err != nil {
+		return foundFrame{}, err
+	}
+	if err := frame.Decode(d.br, d.info, &d.probeFrame); err != nil {
+		if errors.Is(err, io.EOF) { // the source shrank since it was measured
+			return foundFrame{}, flac.ErrTruncatedStream
+		}
+		return foundFrame{}, cutFrameError(err)
+	}
+	return d.probed(d.br.BytesRead()), nil
+}
+
+// moveReader repositions the source and d.br at absolute offset pos.
+func (d *Decoder) moveReader(pos int64) error {
+	if _, err := d.rs.Seek(pos, io.SeekStart); err != nil {
+		return err
+	}
+	if d.br == nil { // dropped by seekFailed
+		d.br = bitio.NewReaderSize(d.rs, streamReadBlock)
+	}
+	d.br.ResetAt(d.rs, pos)
+	return nil
+}
+
+// probed describes the frame just decoded into d.probeFrame, which ends at offset end.
+func (d *Decoder) probed(end int64) foundFrame {
+	first := d.firstSample(&d.probeFrame)
+	return foundFrame{end: end, first: first, next: first + int64(d.probeFrame.BlockSize)}
 }
 
 // firstSample returns the first inter-channel sample index of a decoded frame.
@@ -492,16 +540,16 @@ func (d *Decoder) firstSample(fr *frame.Frame) int64 {
 
 // probe finds the first CRC-16-valid frame, with all samples inside its bit depth,
 // at or after absolute offset b, decoding it into d.probeFrame. res is FrameFound with
-// the frame's absolute start and end offsets; FrameTruncated when a frame starts but the
-// source ends inside it; or FrameNotFound when no frame remains before streamEnd, or the
-// probe gave up at maxProbeWindow. It does not disturb d.br.
-func (d *Decoder) probe(b int64) (start, end int64, res frame.FindResult, err error) {
+// the frame's position; FrameNotFound when no frame starts between b and the end of the
+// source; or FrameTruncated when one may start there but is incomplete, because the
+// source or a window of maxProbeWindow bytes ends inside it. It does not disturb d.br.
+func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error) {
 	window := max(int64(2*d.maxFrame), probeChunkDefault)
 	window = min(window, maxProbeWindow)
 	for b < d.streamEnd {
 		n := min(d.streamEnd-b, window)
 		if _, err = d.rs.Seek(b, io.SeekStart); err != nil {
-			return 0, 0, frame.FrameNotFound, err
+			return foundFrame{}, frame.FrameNotFound, err
 		}
 		if int64(cap(d.probeBuf)) < n {
 			d.probeBuf = make([]byte, n)
@@ -509,7 +557,7 @@ func (d *Decoder) probe(b int64) (start, end int64, res frame.FindResult, err er
 		buf := d.probeBuf[:n]
 		rn, rerr := io.ReadFull(d.rs, buf)
 		if rerr != nil && !errors.Is(rerr, io.ErrUnexpectedEOF) && !errors.Is(rerr, io.EOF) {
-			return 0, 0, frame.FrameNotFound, rerr
+			return foundFrame{}, frame.FrameNotFound, rerr
 		}
 		buf = buf[:rn] // only the bytes actually read; the reused buffer tail is stale
 		// A short read means the source ended before the measured streamEnd (truncated
@@ -518,34 +566,27 @@ func (d *Decoder) probe(b int64) (start, end int64, res frame.FindResult, err er
 		s, consumed, found := frame.FindNextFrame(&d.resyncR, buf, d.info, &d.probeFrame)
 		switch found {
 		case frame.FrameFound:
-			return b + int64(s), b + int64(s+consumed), frame.FrameFound, nil
+			return d.probed(b + int64(s+consumed)), frame.FrameFound, nil
 		case frame.FrameTruncated:
-			if atEnd {
-				// A frame starts but the physical end of the source cuts it short.
-				return 0, 0, frame.FrameTruncated, nil
+			if atEnd || window >= maxProbeWindow {
+				return foundFrame{}, frame.FrameTruncated, nil
 			}
-			if window >= maxProbeWindow {
-				// No complete frame fits the bounded probe window (a real FLAC frame is
-				// far smaller, so this is malformed): give up.
-				return 0, 0, frame.FrameNotFound, nil
-			}
-			window *= 2 // grow and retry from the same base
-			window = min(window, maxProbeWindow)
+			window = min(2*window, maxProbeWindow) // grow and retry from the same base
 		default: // FrameNotFound
 			if atEnd {
-				return 0, 0, frame.FrameNotFound, nil
+				return foundFrame{}, frame.FrameNotFound, nil
 			}
 			b += int64(rn) - 1 // advance, overlapping 1 byte for a sync straddling the boundary
 		}
 	}
-	return 0, 0, frame.FrameNotFound, nil
+	return foundFrame{}, frame.FrameNotFound, nil
 }
 
 // ensureNominalBlock discovers the fixed-blocksize nominal block size from the first
 // audio frame when STREAMINFO did not record a max block size (MaxBlock == 0). For a
 // variable-blocksize stream the nominal block size is unused, so it is left at zero.
 func (d *Decoder) ensureNominalBlock() error {
-	_, _, res, err := d.probe(d.audioStart)
+	_, res, err := d.probe(d.audioStart)
 	if err != nil {
 		return err
 	}
@@ -555,30 +596,26 @@ func (d *Decoder) ensureNominalBlock() error {
 	return nil
 }
 
-// land seeks to landStart, decodes the containing frame, and drops (target-fs) leading
-// inter-channel samples. It returns the sample index actually positioned at.
-func (d *Decoder) land(landStart, target, fs int64) (int64, error) {
-	if _, err := d.rs.Seek(landStart, io.SeekStart); err != nil {
+// land delivers the frame the search left in d.probeFrame, from sample target on (or
+// from its first sample when the search overshot target), and positions the reader at
+// the frame that follows. It returns the sample index actually positioned at.
+//
+// The frame is swapped into d.frame rather than decoded again, so what the search
+// accepted is exactly what is delivered even if the source changes in between.
+func (d *Decoder) land(fr foundFrame, target int64) (int64, error) {
+	if err := checkFrameStreamInfo("Decoder.SeekToSample", &d.probeFrame, d.info); err != nil {
 		return 0, err
 	}
-	if d.br == nil { // dropped by seekFailed
-		d.br = bitio.NewReaderSize(d.rs, streamReadBlock)
+	if err := d.moveReader(fr.end); err != nil {
+		return 0, err
 	}
-	d.br.ResetAt(d.rs, landStart)
+	d.frame, d.probeFrame = d.probeFrame, d.frame
 	d.seeked = true
 	d.done = false
 	d.err = nil
-	if err := frame.Decode(d.br, d.info, &d.frame); err != nil {
-		return 0, err
-	}
-	if err := checkFrameStreamInfo("Decoder.SeekToSample", &d.frame, d.info); err != nil {
-		return 0, err
-	}
 	d.packFrame(false) // seeked is set above, so no hashing
-	if target < fs {
-		target = fs // overshoot clamp: land at the frame start
-	}
-	drop := (target - fs) * int64(len(d.frame.Channels)) * int64((d.outBits+7)/8)
+	target = max(target, fr.first)
+	drop := (target - fr.first) * int64(len(d.frame.Channels)) * int64((d.outBits+7)/8)
 	d.pending = d.buf[drop:]
 	return target, nil
 }
@@ -593,8 +630,8 @@ func (d *Decoder) seekToEnd(total int64) (int64, error) {
 	return total, nil
 }
 
-// narrowBySeekTable tightens [lo, hi] using the bracketing SEEKTABLE points. When no
-// SEEKTABLE was present d.seekPoints is empty and this is never called.
+// narrowBySeekTable tightens [lo, hi] using the bracketing SEEKTABLE points, and returns
+// it unchanged when there are none. The points are untrusted: see searchFrame.
 func (d *Decoder) narrowBySeekTable(target, lo, hi int64) (newLo, newHi int64) {
 	newLo, newHi = lo, hi
 	for _, p := range d.seekPoints {
@@ -629,12 +666,8 @@ func (d *Decoder) decodeNextFrame() error {
 		if errors.Is(err, io.EOF) {
 			return d.finish() // clean end at a frame boundary
 		}
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			// Mid-frame cut: surface ErrTruncatedStream, keep io.ErrUnexpectedEOF in chain.
-			err = fmt.Errorf("%w: %w", flac.ErrTruncatedStream, err)
-		}
-		d.err = err
-		return err
+		d.err = cutFrameError(err)
+		return d.err
 	}
 	if err := checkFrameStreamInfo("Decoder", &d.frame, d.info); err != nil {
 		d.err = err
@@ -645,6 +678,15 @@ func (d *Decoder) decodeNextFrame() error {
 	d.packFrame(!d.seeked && !d.skipMD5)
 	d.pending = d.buf
 	return nil
+}
+
+// cutFrameError adds flac.ErrTruncatedStream to the io.ErrUnexpectedEOF frame.Decode
+// returns for a frame the source ends inside, and returns any other error unchanged.
+func cutFrameError(err error) error {
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: %w", flac.ErrTruncatedStream, err)
+	}
+	return err
 }
 
 // checkFrameStreamInfo returns an error wrapping flac.ErrStreamInfoMismatch when

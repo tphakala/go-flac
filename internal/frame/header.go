@@ -12,6 +12,11 @@ import (
 
 const syncCode = 0x3FFE // 14 bits
 
+// ErrNoSync is the flac.ErrUnsupported Decode returns when the data does not begin with
+// the sync code and its reserved zero bit, the pattern FindNextFrame scans for: the
+// bytes are not a damaged frame but no frame at all.
+var ErrNoSync = fmt.Errorf("no frame sync: %w", flac.ErrUnsupported)
+
 // readHeader reads and validates the frame header for standalone use (unit tests
 // or any caller that does not also track the frame CRC-16). The header is byte
 // aligned, so CRC-8 is computed over the consumed bytes via a tap.
@@ -32,7 +37,7 @@ func readHeaderBody(br *bitio.Reader, si flac.StreamInfo, hdr *header, c8 *uint8
 		return err
 	}
 	if sync != syncCode {
-		return fmt.Errorf("frame: bad sync %#x: %w", sync, flac.ErrUnsupported)
+		return fmt.Errorf("frame: bad sync %#x: %w", sync, ErrNoSync)
 	}
 	// Past the sync code we are committed to a frame, so any EOF now is a
 	// truncated header, not a clean end of stream.
@@ -44,7 +49,7 @@ func readHeaderBody(br *bitio.Reader, si flac.StreamInfo, hdr *header, c8 *uint8
 	if r, err := br.ReadBits(1); err != nil {
 		return err
 	} else if r != 0 {
-		return fmt.Errorf("frame: reserved sync bit set: %w", flac.ErrUnsupported)
+		return fmt.Errorf("frame: reserved sync bit set: %w", ErrNoSync)
 	}
 	bs, err := br.ReadBits(1)
 	if err != nil {

@@ -5,6 +5,9 @@ import (
 	"errors"
 	"io"
 	"testing"
+
+	flac "github.com/tphakala/go-flac"
+	"github.com/tphakala/go-flac/internal/meta"
 )
 
 // errSourceIO is the sentinel a failingSource returns once armed.
@@ -64,9 +67,16 @@ func TestSeekIOErrorInvalidatesDecoder(t *testing.T) {
 		t.Fatalf("initial read: %v", err)
 	}
 
+	// A seek point past the first frame narrows the search, and a miss there would search
+	// again over the whole range. An I/O error is not such a miss.
+	dec.seekPoints = []meta.SeekPoint{{SampleNumber: 1, ByteOffset: 1}}
 	src.arm(0) // the seek's very first source read fails
+	reads := src.reads
 	if _, err := dec.SeekToSample(6 * 4096); !errors.Is(err, errSourceIO) {
 		t.Fatalf("SeekToSample err = %v, want errSourceIO", err)
+	}
+	if n := src.reads - reads; n != 1 {
+		t.Fatalf("the failed seek made %d reads, want 1 (no retry after an I/O error)", n)
 	}
 
 	// Let the source succeed again: a decoder that merely forwards live I/O errors
@@ -84,11 +94,10 @@ func TestSeekIOErrorInvalidatesDecoder(t *testing.T) {
 }
 
 // TestFailedSeekNeverSilentlyResumes sweeps the point at which the source starts
-// failing, so every internal stage of a seek is covered (the nominal-block discovery
-// probe, the binary-search and linear-scan probes, and the landing decode) without
-// depending on how many reads each stage happens to take. The invariant at every
-// point: either the seek succeeds, or it fails and the decoder refuses to serve
-// audio afterwards.
+// failing, so every probe of a seek is covered without depending on how many reads the
+// search happens to take (landing reads nothing, see TestSeekLandsWithoutReading). The
+// invariant at every point: either the seek succeeds, or it fails and the decoder
+// refuses to serve audio afterwards.
 func TestFailedSeekNeverSilentlyResumes(t *testing.T) {
 	data, _ := encodeRamp(t, 2, 16, 8*4096)
 	for allow := range 12 {
@@ -190,5 +199,51 @@ func TestSeekRecoversAfterFailedSeek(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Errorf("recovered decoder produced %d bytes, want %d identical bytes (total samples %d)",
 			len(got), len(want), total)
+	}
+}
+
+// TestSeekLandsWithoutReading pins that a seek delivers the frame its search decoded
+// instead of reading it again. A second read could return other bytes than the search
+// accepted: a source that shrank in between gave a bare, sticky io.EOF, which
+// io.ReadAll reports as success, and a shorter frame there sliced out of range.
+func TestSeekLandsWithoutReading(t *testing.T) {
+	data, _ := encodeRamp(t, 2, 16, 2*4096)
+	src := newFailingSource(data)
+	dec := mustDecoder(t, src)
+	const target = 5
+	src.arm(1) // the stream fits one probe; any read after it fails
+	landed, err := dec.SeekToSample(target)
+	if err != nil || landed != target {
+		t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, target)
+	}
+	src.disarm()
+	got, err := io.ReadAll(dec)
+	if want := rawRamp(2, 16, 2*4096)[target*4:]; err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("read on = (%d bytes, %v), want the %d bytes from sample %d", len(got), err, len(want), target)
+	}
+}
+
+// TestSeekSourceLengthChanged pins that a seek goes by the source length measured when
+// the decoder was built. A source that shrank since then reports the missing frame, not
+// a bare io.EOF, which io.ReadAll takes for success; one that grew is not followed.
+func TestSeekSourceLengthChanged(t *testing.T) {
+	const samples = 3 * 4096
+	full, _ := encodeRamp(t, 2, 16, samples)
+	cut := truncateAtFrameBoundary(t, full, 2)
+	for _, c := range []struct {
+		name       string
+		built, now []byte
+	}{
+		{"shrank", full, cut},
+		{"grew", cut, full},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := bytes.NewReader(c.built)
+			dec := mustDecoder(t, src)
+			src.Reset(c.now)
+			if landed, err := dec.SeekToSample(samples - 1); !errors.Is(err, flac.ErrTruncatedStream) {
+				t.Fatalf("SeekToSample = (%d, %v), want ErrTruncatedStream", landed, err)
+			}
+		})
 	}
 }

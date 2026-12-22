@@ -18,7 +18,8 @@
 // with an error wrapping flac.ErrSampleOutOfRange. Like a CRC failure it is
 // sticky: Read and WriteTo deliver the frames before it, then keep returning the
 // error, and the one-shot DecodeInterleaved returns no data.
-// SeekToSample skips such a frame as it skips one with a bad CRC.
+// SeekToSample skips such a frame, as it skips one with a bad CRC, and lands on the
+// next good frame it finds; its documentation says what happens when it finds none.
 //
 // A frame whose header declares a sample rate, channel count or bit depth other
 // than the STREAMINFO values is rejected with an error wrapping

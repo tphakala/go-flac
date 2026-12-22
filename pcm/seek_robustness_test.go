@@ -2,12 +2,14 @@ package pcm
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"testing"
 
 	flac "github.com/tphakala/go-flac"
 	"github.com/tphakala/go-flac/internal/bitio"
+	"github.com/tphakala/go-flac/internal/crc"
 	"github.com/tphakala/go-flac/internal/meta"
 )
 
@@ -116,5 +118,64 @@ func TestNarrowBySeekTableIgnoresCorruptOffset(t *testing.T) {
 	if lo < d.audioStart || lo > d.streamEnd || hi < d.audioStart || hi > d.streamEnd || lo > hi {
 		t.Fatalf("corrupt seek points pushed bounds out of range: lo=%d hi=%d (audioStart=%d streamEnd=%d)",
 			lo, hi, d.audioStart, d.streamEnd)
+	}
+}
+
+// oversizedFrame builds a CRC-valid mono frame of rangeFrameSamples samples, numbered
+// num, that is larger than maxProbeWindow. The subframe is FIXED order 0 with Rice
+// parameter 0, so a residual is a run of zero bits and a one, and the first run is
+// longer than the window. Its value needs a stream of 28 bits per sample or more. No
+// encoder writes such a frame.
+func oversizedFrame(num byte) []byte {
+	hdr := []byte{0xFF, 0xF8, 0x60, 0x00, num, rangeFrameSamples - 1} // rate and depth from STREAMINFO
+	f := make([]byte, 0, maxProbeWindow+16)
+	f = append(f, hdr...)
+	f = append(f, crc.Checksum8(hdr), 0x10) // FIXED, order 0; the Rice header is ten zero bits
+	f = f[:len(f)+maxProbeWindow]
+	f = append(f, 0xFF, 0xFF) // ends the long run, then 15 zero residuals
+	return binary.BigEndian.AppendUint16(f, crc.Checksum16(f))
+}
+
+// TestSeekFrameLargerThanProbeWindow pins that the probe window bounds memory, not what
+// a seek can find: a frame that does not fit it is decoded from the source, and one the
+// strict decode does not reach is an error, never taken for the end of the stream.
+func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
+	const samples = 2 * rangeFrameSamples // one ordinary frame, then the oversized one
+	oversized := oversizedFrame(1)
+	for _, c := range []struct {
+		name         string
+		total        uint64
+		junk         []byte // between the two frames
+		target, want int64
+		wantErr      error
+	}{
+		{"target inside it", samples, nil, rangeFrameSamples, rangeFrameSamples, nil},
+		{"past it, unknown length", 0, nil, 100, samples, nil},
+		{"after bytes without a sync code, unknown length", 0, []byte{0x00, 0x01, 0x02}, 100, 0, flac.ErrUnsupported},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 32, TotalSamples: c.total}
+			var b bytes.Buffer
+			// The largest max frame size starts the probe at its full window.
+			if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, rangeFrameSamples, rangeFrameSamples, 0, 1<<24-1)); err != nil {
+				t.Fatal(err)
+			}
+			b.Write(rangeTestFrame(0, rangeTestSamples(0)))
+			b.Write(c.junk)
+			b.Write(oversized)
+			dec := mustDecoder(t, bytes.NewReader(b.Bytes()))
+			// A point past every target at the first frame leaves only the forward scan;
+			// halving 16 MiB of zeros would be most of the test's work.
+			dec.seekPoints = []meta.SeekPoint{{SampleNumber: 1 << 35, ByteOffset: 0}}
+			landed, err := dec.SeekToSample(c.target)
+			if landed != c.want || !errors.Is(err, c.wantErr) {
+				t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, %v)", c.target, landed, err, c.want, c.wantErr)
+			}
+			if c.target == rangeFrameSamples {
+				if v := readChan0(t, dec, 1, 32); v <= maxProbeWindow {
+					t.Fatalf("first sample = %d, want the oversized residual", v)
+				}
+			}
+		})
 	}
 }

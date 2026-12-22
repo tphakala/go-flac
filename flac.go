@@ -22,8 +22,10 @@ var (
 	// ErrEncoderClosed is returned by Encoder.Write after Close has been called.
 	ErrEncoderClosed = errors.New("go-flac: encoder is closed")
 	// ErrTruncatedStream means the stream ended before delivering the sample count
-	// STREAMINFO declares (an inter-frame cut on a zero-MD5 stream), or a frame body
-	// was cut short. Mid-frame truncation wraps io.ErrUnexpectedEOF.
+	// STREAMINFO declares, or a frame body was cut short. Mid-frame truncation wraps
+	// io.ErrUnexpectedEOF. A sequential decode reports missing frames this way only
+	// when it verifies no MD5 (otherwise as ErrMD5Mismatch); SeekToSample does when
+	// nothing follows the last good frame before a target below the declared count.
 	ErrTruncatedStream = errors.New("go-flac: truncated stream")
 	// ErrSampleOutOfRange means a frame passed its CRC checks but decoded to a
 	// sample outside its bit depth: a subframe sample outside the width that
