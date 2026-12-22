@@ -27,10 +27,10 @@ func NewWriter() *Writer { return &Writer{} }
 // length, without changing len(buf) or touching the pending bit accumulator.
 // A caller that knows a safe upper bound on the bytes it is about to write (for
 // example, a frame encoder sizing the writer for one block before encoding it)
-// should call Grow with that bound once at the start of the work, so
-// flushWord's repeated 8-byte appends land in already-reserved capacity
-// instead of paying append's growth bookkeeping, or reallocating, on every
-// full word. Grow never truncates or otherwise mutates buf's existing
+// should call Grow with that bound once at the start of the work, so the
+// repeated 8-byte appends of flushWord and WriteRice land in already-reserved
+// capacity instead of paying append's growth bookkeeping, or reallocating, on
+// every full word. Grow never truncates or otherwise mutates buf's existing
 // contents; it is purely a capacity hint, so it cannot change the bytes a
 // later Bytes() call returns. n <= 0 is a no-op.
 func (w *Writer) Grow(n int) {
@@ -101,6 +101,43 @@ func (w *Writer) WriteUnary(q uint64) {
 	}
 	// q zeros then a 1 == the value 1 written in (q+1) bits.
 	w.WriteBits(1, uint(q)+1)
+}
+
+// WriteRice writes each residual of res as a Rice code with parameter k (0..30):
+// the zigzag value's high bits in unary, a stop bit, then its low k bits. It
+// writes the same bits as WriteUnary and WriteBits per residual, but keeps the
+// register in locals across the loop.
+func WriteRice[T ~int32 | ~int64](w *Writer, res []T, k uint) {
+	k &= 31 // no change to a valid k; proves the shifts are in range to the compiler
+	stop := uint64(1) << k
+	mask := stop - 1
+	maxQ := uint64(63 - k) // longest quotient whose whole code, q+1+k bits, fits 64
+	acc, nbit, buf := w.acc, w.nbit, w.buf
+	for _, r := range res {
+		s := int64(r)
+		u := uint64(s<<1 ^ s>>63) // zigzag, the same value for either width of T
+		q := u >> k
+		if q > maxQ { // tested as uint64: uint(q) can truncate on a 32-bit target
+			w.acc, w.nbit, w.buf = acc, nbit, buf
+			w.WriteUnary(q)
+			w.WriteBits(u&mask, k)
+			acc, nbit, buf = w.acc, w.nbit, w.buf
+			continue
+		}
+		code := stop | u&mask
+		end := nbit + uint(q) + 1 + k
+		if end < 64 {
+			acc |= code << ((64 - end) & 63)
+			nbit = end
+			continue
+		}
+		// The code completes the word; its low nbit bits start the next one. That
+		// takes two shifts, because for nbit == 0 a single one would be by 64.
+		nbit = end - 64
+		buf = binary.BigEndian.AppendUint64(buf, acc|code>>(nbit&63))
+		acc = code << 1 << ((63 - nbit) & 63)
+	}
+	w.acc, w.nbit, w.buf = acc, nbit, buf
 }
 
 // AlignByte zero-pads to the next byte boundary. After it, Bytes() is byte-exact.

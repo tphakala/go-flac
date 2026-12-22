@@ -1,10 +1,6 @@
 package rice
 
-import (
-	"math/bits"
-
-	"github.com/tphakala/go-flac/internal/i32"
-)
+import "github.com/tphakala/go-flac/internal/i32"
 
 // ZigzagSum64 returns the sum over j of zigzag64(res[j]); the int64 analogue of
 // ZigzagSum, used to rank wide-path (25-32 bps) candidates. Allocation-free.
@@ -37,9 +33,6 @@ func EstimateRiceBits(zz uint64, n int) int {
 	if n <= 0 {
 		return 0
 	}
-	k := 0
-	if mean := zz / uint64(n); mean > 0 {
-		k = bits.Len64(mean) - 1
-	}
+	k := max(lenQuo(zz, uint64(n))-1, 0)
 	return n*(1+k) + int(zz>>uint(k))
 }

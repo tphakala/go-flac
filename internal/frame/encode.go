@@ -4,6 +4,7 @@ import (
 	flac "github.com/tphakala/go-flac"
 	"github.com/tphakala/go-flac/internal/bitio"
 	"github.com/tphakala/go-flac/internal/crc"
+	"github.com/tphakala/go-flac/internal/i32"
 	"github.com/tphakala/go-flac/internal/lpc"
 )
 
@@ -20,12 +21,12 @@ func apodizationWindow(p Params, n int) []float64 {
 
 // frameByteBound returns a generous best-effort ESTIMATE, in bytes, of the encoded
 // size of one frame of bs samples across nch channels at bps bits per sample.
-// EncodeFrame passes it to bw.Grow purely as a capacity hint so flushWord's 8-byte
-// writes land in already-reserved space instead of paying slice-growth bookkeeping
+// EncodeFrame passes it to bw.Grow purely as a capacity hint so the writer's 8-byte
+// appends land in already-reserved space instead of paying slice-growth bookkeeping
 // (or a reallocation) on most frames. It is NOT a proven upper bound, and
 // correctness never depends on it: Grow only reserves capacity and never changes
-// emitted bytes, so if the estimate is too small flushWord's append simply grows
-// the buffer further, exactly as it would with no Grow call at all.
+// emitted bytes, so if the estimate is too small those appends simply grow the
+// buffer further, exactly as they would with no Grow call at all.
 //
 // The estimate budgets bps+1 bits per sample per channel (the +1 is really needed
 // only by the mid/side "side" channel, but applying it uniformly keeps the formula
@@ -100,10 +101,7 @@ const (
 func encodeStereo(bw *bitio.Writer, ws *Workspace, p Params, sampleRate, bps, bs int, l, r []int32, frameNum uint64) {
 	side := ws.ensureSide(bs)
 	mid := ws.ensureMid(bs)
-	for i := range l {
-		side[i] = l[i] - r[i]
-		mid[i] = (l[i] + r[i]) >> 1
-	}
+	i32.MidSideEncode(mid, side, l, r)
 	window := ws.window(p, bs)
 	planL := planSubframe(ws, 0, l, bps, p, window)
 	planR := planSubframe(ws, 1, r, bps, p, window)

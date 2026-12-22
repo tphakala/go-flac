@@ -11,15 +11,18 @@ import (
 
 // wastedBits returns the number of low-order zero bits common to every sample.
 // Returns 0 when all samples are zero (that case is encoded as a constant subframe).
-func wastedBits(s []int32) int {
-	var orAll int32
+func wastedBits[T rice.Sample](s []T) int {
+	var orAll T
 	for _, v := range s {
 		orAll |= v
+		if orAll&1 != 0 {
+			return 0 // the usual case, settled within the first few samples
+		}
 	}
 	if orAll == 0 {
 		return 0
 	}
-	return bits.TrailingZeros32(uint32(orAll))
+	return bits.TrailingZeros64(uint64(orAll))
 }
 
 // writeSubframeHeader writes the 1-bit zero pad, 6-bit type code, and the
@@ -275,19 +278,6 @@ func chooseLPCPlan(ws *Workspace, shifted []int32, eff int, p Params, window []f
 	return o, qc, sh, resBits, true
 }
 
-// wastedBits64 returns the number of low-order zero bits common to every sample.
-// Returns 0 when all samples are zero (that case is encoded as a constant subframe).
-func wastedBits64(s []int64) int {
-	var orAll int64
-	for _, v := range s {
-		orAll |= v
-	}
-	if orAll == 0 {
-		return 0
-	}
-	return bits.TrailingZeros64(uint64(orAll))
-}
-
 // allEqual64 reports whether every element of s is the same value.
 func allEqual64(s []int64) bool {
 	for i := 1; i < len(s); i++ {
@@ -397,7 +387,7 @@ func writeVerbatim64(bw *bitio.Writer, s []int64, wasted, bps int) {
 }
 
 // writeLPC64 writes a SUBFRAME_LPC for int64 samples. Mirrors writeLPC exactly,
-// emitting the carried residuals+plan from ws.cand[plan.cand] via WritePlanned64.
+// emitting the carried residuals+plan from ws.cand[plan.cand] via WritePlanned.
 func writeLPC64(bw *bitio.Writer, ws *Workspace, s []int64, bps int, plan *subframePlan, precision int) {
 	order := plan.order
 	writeSubframeHeader(bw, 31+order, plan.wasted)
@@ -411,11 +401,11 @@ func writeLPC64(bw *bitio.Writer, ws *Workspace, s []int64, bps int, plan *subfr
 		bw.WriteSignedBits(int64(plan.qcoeff[i]), uint(precision))
 	}
 	c := &ws.cand[plan.cand]
-	rice.WritePlanned64(bw, c.res64[:len(s)-order], order, len(s), c.plans, plan.riceParamBits)
+	rice.WritePlanned(bw, c.res64[:len(s)-order], order, len(s), c.plans, plan.riceParamBits)
 }
 
 // writeFixed64 writes a fixed-predictor subframe for int64 samples.
-// Mirrors writeFixed exactly, emitting the carried residuals+plan via WritePlanned64.
+// Mirrors writeFixed exactly, emitting the carried residuals+plan via WritePlanned.
 func writeFixed64(bw *bitio.Writer, ws *Workspace, s []int64, bps int, plan *subframePlan) {
 	order := plan.order
 	writeSubframeHeader(bw, 8+order, plan.wasted)
@@ -424,7 +414,7 @@ func writeFixed64(bw *bitio.Writer, ws *Workspace, s []int64, bps int, plan *sub
 		bw.WriteSignedBits(s[i]>>uint(plan.wasted), eff)
 	}
 	c := &ws.cand[plan.cand]
-	rice.WritePlanned64(bw, c.res64[:len(s)-order], order, len(s), c.plans, plan.riceParamBits)
+	rice.WritePlanned(bw, c.res64[:len(s)-order], order, len(s), c.plans, plan.riceParamBits)
 }
 
 // planSubframe64 chooses the cheapest subframe encoding for int64 samples at the
@@ -438,7 +428,7 @@ func planSubframe64(ws *Workspace, idx int, s []int64, bps int, p Params, window
 	if allEqual64(s) {
 		return subframePlan{kind: 0, bits: 1 + 6 + 1 + bps, cand: idx}
 	}
-	wasted := wastedBits64(s)
+	wasted := wastedBits(s)
 	if wasted >= bps {
 		wasted = bps - 1
 	}

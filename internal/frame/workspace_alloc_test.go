@@ -27,7 +27,7 @@ func TestWorkspaceWideNoAlloc(t *testing.T) {
 	si := flac.StreamInfo{SampleRate: 192000, Channels: 2, BitDepth: 32}
 
 	// Two correlated channels with a slowly varying waveform. Bit-1 noise ensures
-	// wastedBits64 returns 0, so the test exercises costRes64 and l64/r64 rather
+	// wastedBits returns 0, so the test exercises costRes64 and l64/r64 rather
 	// than only the wasted==0 fast path that returns s directly for shifted.
 	l := make([]int32, bs)
 	r := make([]int32, bs)

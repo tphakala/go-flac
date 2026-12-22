@@ -2,6 +2,7 @@ package bitio
 
 import (
 	"bytes"
+	"math"
 	"math/rand"
 	"testing"
 )
@@ -150,5 +151,68 @@ func TestWriterUnaryRoundTrip(t *testing.T) {
 		if got, err := r.ReadUnary(); err != nil || got != q {
 			t.Fatalf("WriteUnary(%d) round-trip got %d err %v", q, got, err)
 		}
+	}
+}
+
+// TestWriteRiceMatchesOracle checks WriteRice at every parameter and register
+// fill, with quotients around the longest code that still takes the fast path, and
+// that writing can continue from the state it leaves.
+func TestWriteRiceMatchesOracle(t *testing.T) {
+	for k := range uint(31) {
+		var res []int64
+		for _, q := range []uint64{0, 1, uint64(62 - k), uint64(63 - k), uint64(64 - k), uint64(65 - k), 200} {
+			lo := q << k
+			hi := lo | (1<<k - 1)
+			for _, u := range []uint64{lo, hi} {
+				res = append(res, int64(u>>1)^-int64(u&1))
+			}
+		}
+		if k >= 16 { // the quotient of an extreme is too long to write at a small k
+			res = append(res, math.MinInt32, math.MaxInt32)
+		}
+		var narrow []int32
+		for _, r := range res {
+			if int64(int32(r)) == r {
+				narrow = append(narrow, int32(r))
+			}
+		}
+		for fill := range uint(64) {
+			// One residual per call, so each of them starts at this fill.
+			for i := range res {
+				checkWriteRice(t, res[i:i+1], k, fill)
+			}
+			for i := range narrow {
+				checkWriteRice(t, narrow[i:i+1], k, fill)
+			}
+			checkWriteRice(t, res, k, fill)
+			checkWriteRice(t, narrow, k, fill)
+		}
+	}
+}
+
+func checkWriteRice[T ~int32 | ~int64](t *testing.T, res []T, k, fill uint) {
+	t.Helper()
+	w := NewWriter()
+	var o bitOracle
+	for range fill {
+		w.WriteBits(1, 1)
+		o.writeBits(1, 1)
+	}
+	WriteRice(w, res, k)
+	for _, r := range res {
+		u := uint64(int64(r)) << 1
+		if r < 0 {
+			u = ^u
+		}
+		o.writeUnary(u >> k)
+		o.writeBits(u, k)
+	}
+	// Zeros show a register left dirty below its fill, which ones would hide.
+	w.WriteBits(1, 57)
+	o.writeBits(1, 57)
+	w.AlignByte()
+	o.align()
+	if !bytes.Equal(w.Bytes(), o.completeBytes()) {
+		t.Fatalf("k=%d fill=%d res=%d: output differs from the oracle", k, fill, res)
 	}
 }
