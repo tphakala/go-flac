@@ -186,6 +186,9 @@ jobs:
       - name: Fuzz seek
         run: go test -run='^$' -fuzz='^FuzzSeek$' -fuzztime=15s ./pcm
       - name: Fuzz encode/decode round trip
-        run: go test -run='^$' -fuzz='^FuzzEncodeRoundTrip$' -fuzztime=15s ./pcm
+        # Its inputs are large, so the default minimization (up to 60s per input
+        # that reaches new code) would use up most of the run. A crasher is saved
+        # as found; minimize it in a local run.
+        run: go test -run='^$' -fuzz='^FuzzEncodeRoundTrip$' -fuzztime=15s -fuzzminimizetime=1x ./pcm
       - name: Fuzz LPC integer kernel
         run: go test -run='^$' -fuzz='^FuzzI32LPC$' -fuzztime=15s ./internal/i32
