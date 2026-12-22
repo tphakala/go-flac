@@ -71,7 +71,7 @@ func TestLPCRestoreNarrowSafe_MatchesLibFLAC(t *testing.T) {
 // predicate-edge tests cover.
 var (
 	narrowEdgeBps    = []uint{8, 15, 16, 17, 20, 24, 25}
-	narrowEdgeOrders = []int{1, 2, 3, 4, 7, 8, 12, 13, 16, 19, 20, 31, 32}
+	narrowEdgeOrders = []int{1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 16, 19, 20, 31, 32}
 )
 
 // splitNeg returns order negative coefficients whose absolute values sum to a.
@@ -173,8 +173,8 @@ func TestLPCRestoreNarrow_EdgeOfPredicate(t *testing.T) {
 			// The public entry wraps exactly for the orders it routes to the
 			// narrow kernels and matches the int64 route above them. The
 			// ceiling is a per-architecture literal (wantMaxScalarRestoreOrderNarrow,
-			// pinned in the arch test files), and the orders 2, 3, 7, 8, 12, 13
-			// and 32 straddle the ceilings.
+			// pinned in the arch test files), and narrowEdgeOrders has the
+			// orders on both sides of each ceiling.
 			got := make([]int32, len(res))
 			LPCRestoreNarrow(got, res, coeffs, narrowEdgeShift)
 			if narrow := order <= wantMaxScalarRestoreOrderNarrow; narrow == (got[order] == samples[order]) {

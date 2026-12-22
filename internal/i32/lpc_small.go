@@ -18,6 +18,8 @@ package i32
 // maxScalarKernelOrder is the largest order with a specialized kernel. Which of
 // these orders LPCRestore routes here is per architecture: maxScalarRestoreOrder
 // in i32_amd64.go, i32_arm64.go, restore_order_arm.go and restore_order_other.go.
+// On amd64 and arm64 they also restore the samples ahead of the SIMD kernel, and
+// every order that has one runs here when the CPU has no SIMD kernel.
 const maxScalarKernelOrder = 10
 
 // A routing ceiling above the kernels that exist would not compile.

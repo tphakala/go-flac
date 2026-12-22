@@ -51,6 +51,15 @@ jobs:
         # the default 10m per-package timeout on CI runners.
         run: go test -race -timeout 20m ./...
 
+      - name: LPC restore BMI2 gate (Linux)
+        if: runner.os == 'Linux'
+        # The AVX2 LPC restore kernel also needs BMI2. Every runner has both, and
+        # the assembly checks in the package do not model BMI2, so only a run with
+        # BMI2 masked off can catch a gate that stopped testing for it.
+        env:
+          GODEBUG: cpu.bmi2=off
+        run: go test ./internal/i32
+
       - name: SIMD scalar-fallback parity (Linux)
         if: runner.os == 'Linux'
         # The int32 kernels in internal/i32 have a pure-Go fallback for hosts

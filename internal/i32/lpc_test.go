@@ -116,16 +116,6 @@ var lpcShifts = []uint{0, 1, 9, 14, 15}
 // assertions (the per-architecture *_test.go files reference it).
 var lpcAllocCoeffs = []int32{6000, -4000, 3000, -2000, 1500, -1000, 700, -300}
 
-// reverseCoeffs returns coeffs reversed, the layout the SIMD restore kernels
-// consume (rcoeffs[k] = coeffs[order-1-k]).
-func reverseCoeffs(coeffs []int32) []int32 {
-	rc := make([]int32, len(coeffs))
-	for k := range coeffs {
-		rc[k] = coeffs[len(coeffs)-1-k]
-	}
-	return rc
-}
-
 // fillLPCSamples fills src with values that exercise the sign bit and the int32
 // extremes. Round-trip holds for any int32 input because encode and decode use
 // identical arithmetic, so extreme inputs are fair game and stress wraparound.

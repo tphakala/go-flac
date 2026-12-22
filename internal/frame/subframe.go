@@ -50,7 +50,7 @@ func decodeSubframe64(br *bitio.Reader, dst []int64, bps int) error {
 // so the later, route-dependent values are never returned. On the int32 path (bps
 // 24 or less) the check sees samples as stored: when LPCRestoreNarrowSafe fails,
 // i32.LPCRestore stores residual + int32(sum >> shift)
-// (internal/i32/lpc.go:127-128), so a shifted sum that leaves int32 wraps and can
+// (internal/i32/lpc.go:128-129), so a shifted sum that leaves int32 wraps and can
 // land back in range and pass. Whether every
 // kernel wraps it identically is NOT MEASURED. The 25 to 32 bit path restores
 // through lpc.RestoreLPC[int64] (internal/lpc/lpc.go:39), which stores the exact
@@ -253,12 +253,10 @@ func restoreFixed[T rice.Sample](dst []T, order int) {
 }
 
 // restoreLPC reconstructs the subframe in place from its quantized-LPC residual.
-// The int32 path dispatches via lpc.RestoreLPC32 to i32.LPCRestoreNarrow
-// (int32 accumulation) when the subframe's coefficients and effective sample
-// width bps make that exact, and to the int64 i32.LPCRestore otherwise
-// (specialized scalar kernels for small orders, the SIMD kernel above a
-// per-architecture cutover where one exists); the int64 wide path keeps the
-// scalar lpc.RestoreLPC and ignores bps. The type assertion never escapes, so it
+// The int32 path dispatches via lpc.RestoreLPC32 to i32.LPCRestoreNarrow when the
+// subframe's coefficients and effective sample width bps make int32 accumulation
+// exact, and to i32.LPCRestore otherwise; the int64 wide path keeps the scalar
+// lpc.RestoreLPC and ignores bps. The type assertion never escapes, so it
 // does not allocate.
 func restoreLPC[T rice.Sample](dst []T, coeffs []int32, shift, order, bps int) {
 	if d, ok := any(dst).([]int32); ok {

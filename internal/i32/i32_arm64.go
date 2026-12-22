@@ -130,58 +130,32 @@ func diff3NEON(dst, src []int32)
 //go:noescape
 func diff4NEON(dst, src []int32)
 
-// minNEONRestoreOrder is the smallest predictor order at which the SIMD decode
-// recurrence kernel beats the specialized scalar kernels on NEON (tuned from the
-// Raspberry Pi 5 benchmarks). Below it the serial dependency leaves too little
-// per-output tap work to amortize the horizontal reduction. The scalar route
-// takes precedence up to maxScalarRestoreOrder (see LPCRestore), so NEON is
-// dispatched for orders [max(minNEONRestoreOrder, maxScalarRestoreOrder+1), 32].
-const minNEONRestoreOrder = 6
+// hasRestoreSIMD gates lpcRestoreNEON.
+var hasRestoreSIMD = hasNEON
 
 // maxScalarRestoreOrder is the largest order LPCRestore routes to the pure-Go
-// scalar kernels (lpc_small.go) before the NEON dispatch. Tuned from
-// BenchmarkLPCRestoreOrder and BenchmarkLPCRestoreNEONOrder on a Raspberry Pi 5.
-const maxScalarRestoreOrder = 5
-
-// No order may fall between the scalar ceiling and the SIMD minimum, where it
-// would take the slower lpcRestoreGo.
-const _ = uint(maxScalarRestoreOrder + 1 - minNEONRestoreOrder)
+// scalar kernels (lpc_small.go). It is 0: the NEON kernel serves every order. Tuned
+// from BenchmarkLPCRestoreOrder and BenchmarkLPCRestoreSIMDOrder on a Raspberry Pi
+// 5 (min of 10 runs, ns per 1000 samples, scalar kernel / NEON kernel):
+//
+//	order  1: 2995 / 2841    order  5: 6238 / 2881    order  9: 11181 / 3251
+//	order  2: 3122 / 2875    order  6: 7476 / 2855    order 10: 12408 / 3242
+//	order  3: 3761 / 2856    order  7: 8714 / 2821
+//	order  4: 4999 / 2883    order  8: 9946 / 2860
+const maxScalarRestoreOrder = 0
 
 // maxScalarRestoreOrderNarrow is the largest order LPCRestoreNarrow routes to the
 // int32 scalar kernels (lpc_small_narrow.go); higher orders run LPCRestore. Tuned
-// from BenchmarkLPCRestoreNarrowOrder on a Raspberry Pi 5 (min of 10 runs, ns per
-// 1000 samples, int64 LPCRestore / int32 kernel):
+// from BenchmarkLPCRestoreNarrowOrder and BenchmarkLPCRestoreSIMDOrder on a
+// Raspberry Pi 5 (min of 10 runs, ns per 1000 samples, int32 kernel / NEON kernel):
 //
-//	order  1: 3002 / 2238    order  5: 6249 / 2322    order  9: 6859 / 3749
-//	order  2: 3123 / 2217    order  6: 4861 / 2929    order 10: 5816 / 4160
-//	order  3: 3778 / 2199    order  7: 5255 / 2991    order 11: 6225 / 4574
-//	order  4: 5000 / 2118    order  8: 6127 / 3340    order 12: 6866 / 4977
+//	order  1: 2241 / 2841    order  5: 2319 / 2881    order  9: 3753 / 3251
+//	order  2: 2195 / 2875    order  6: 2928 / 2855    order 10: 4162 / 3242
+//	order  3: 2200 / 2856    order  7: 2990 / 2821    order 11: 4577 / 3189
+//	order  4: 2125 / 2883    order  8: 3338 / 2860    order 12: 4975 / 3153
 //
-// The int32 kernel wins by 25-63% at every order through 12, the highest kernel
-// that exists (maxScalarKernelOrderNarrow). A NEON int32 kernel (MLA on .4S, one
-// and two accumulators) was also measured: it lost to the int64 NEON kernel at
-// orders 7-12 and did not win consistently above them, so there is none.
-//
-// Above 12 the int64 NEON kernel also beats the generic int32 loop
-// (lpcRestoreGoNarrow), so the ceiling stays at 12. Min of 10 runs, ns per 1000
-// samples, int64 LPCRestore / generic int32 loop:
-//
-//	order 13:  9925 / 14033    order 16:  9900 / 16457    order 19:  9884 / 18867
-//	order 14:  8277 / 14843    order 17: 10711 / 17262    order 32: 12996 / 29129
-//	order 15:  9086 / 15666    order 18:  9062 / 18066
-//
-// The generic loop is 41-124% slower from order 13 to 32 (p=0.000 at every
-// measured order for 1000 and 4096 samples).
-const maxScalarRestoreOrderNarrow = 12
-
-// firstSIMDRestoreOrder backs FirstSIMDRestoreOrder: NEON takes orders
-// [max(minNEONRestoreOrder, maxScalarRestoreOrder+1), maxLPCRestoreOrder].
-func firstSIMDRestoreOrder() int {
-	if !hasNEON {
-		return 0
-	}
-	return max(minNEONRestoreOrder, maxScalarRestoreOrder+1)
-}
+// Order 6 is the closest call: 2.5% here and 3.8% at 4096 samples.
+const maxScalarRestoreOrderNarrow = 5
 
 func lpcResidualEncodeI32(res, samples, coeffs []int32, shift uint) {
 	if hasNEON && len(res)-len(coeffs) >= minNEONElements {
@@ -191,29 +165,18 @@ func lpcResidualEncodeI32(res, samples, coeffs []int32, shift uint) {
 	lpcResidualEncodeGo(res, samples, coeffs, shift)
 }
 
-func lpcRestoreI32(out, residual, coeffs []int32, shift uint) {
-	order := len(coeffs)
-	if hasNEON && order >= minNEONRestoreOrder && order <= maxLPCRestoreOrder && len(out)-order >= 1 {
-		// The kernel dots the ascending window with the coefficients reversed,
-		// so reverse once into a stack array (no heap alloc; the array does not
-		// escape through the //go:noescape kernel).
-		var rc [maxLPCRestoreOrder]int32
-		for k := range order {
-			rc[k] = coeffs[order-1-k]
-		}
-		lpcRestoreNEON(out, residual, rc[:order], shift)
-		return
-	}
-	// Without NEON LPCRestore still wants the specialized kernels for every
-	// order that has one; lpcRestoreScalar falls back to lpcRestoreGo above them.
-	lpcRestoreScalar(out, residual, coeffs, shift)
-}
-
 //go:noescape
 func lpcResidualEncodeNEON(res, samples, coeffs []int32, shift uint)
 
+// restoreSIMDLanes is the number of taps lpcRestoreNEON sums per vector.
+const restoreSIMDLanes = 4
+
 //go:noescape
-func lpcRestoreNEON(out, residual, rcoeffs []int32, shift uint)
+func lpcRestoreNEON(out, residual *int32, n int, coeffs *[restoreScalarTaps]int64, rcoeffs *[maxLPCRestoreOrder]int32, groups int, shift uint)
+
+func lpcRestoreKernel(out, residual *int32, n int, coeffs *[restoreScalarTaps]int64, rcoeffs *[maxLPCRestoreOrder]int32, groups int, shift uint) {
+	lpcRestoreNEON(out, residual, n, coeffs, rcoeffs, groups, shift)
+}
 
 // riceSumsI32 dispatches the Rice per-parameter unary-bit sums. The NEON kernel
 // always writes the full riceParamCount (15) FLAC sums, so it is used only for

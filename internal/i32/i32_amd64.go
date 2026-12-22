@@ -43,49 +43,38 @@ func deinterleave2AVX(a, b, src []int32)
 // on AVX2 explicitly and fall back to the pure-Go reference otherwise.
 var hasAVX2 = cpu.X86.AVX2
 
-// minLPCRestoreOrder is the smallest predictor order at which the SIMD decode
-// recurrence kernel beats the generic scalar Go recurrence. The recurrence is serial
-// (each output feeds the next), so SIMD only helps once the per-output tap dot
-// product has enough work to amortize its horizontal reduction; below this the
-// scalar path wins. Tuned from the benchmarks. The scalar route takes
-// precedence up to maxScalarRestoreOrder (see LPCRestore), so AVX2 is dispatched
-// for orders [max(minLPCRestoreOrder, maxScalarRestoreOrder+1), 32].
-const minLPCRestoreOrder = 8
+// hasRestoreSIMD gates lpcRestoreAVX2, which shifts with SARXQ and so needs BMI2
+// on top of AVX2.
+var hasRestoreSIMD = cpu.X86.AVX2 && cpu.X86.BMI2
 
 // maxScalarRestoreOrder is the largest order LPCRestore routes to the pure-Go
-// scalar kernels (lpc_small.go) before the AVX2 dispatch. Tuned from
-// BenchmarkLPCRestoreOrder and BenchmarkLPCRestoreAVX2Order.
-const maxScalarRestoreOrder = 10
-
-// No order may fall between the scalar ceiling and the SIMD minimum, where it
-// would take the slower lpcRestoreGo.
-const _ = uint(maxScalarRestoreOrder + 1 - minLPCRestoreOrder)
+// scalar kernels (lpc_small.go); higher orders run the AVX2 kernel. Tuned from
+// BenchmarkLPCRestoreOrder and BenchmarkLPCRestoreSIMDOrder on an i5-7260U (min of
+// 10 runs, ns per 1000 samples, scalar kernel / AVX2 kernel):
+//
+//	order  1: 1807 / 2896    order  5: 2327 / 2913    order  9: 3914 / 2853
+//	order  2: 2271 / 2901    order  6: 2830 / 2910    order 10: 4563 / 2906
+//	order  3: 2101 / 2902    order  7: 3166 / 2912
+//	order  4: 2101 / 2843    order  8: 3651 / 2912
+//
+// The AVX2 kernel costs the same through order 12, so the scalar kernels win only
+// while they have few taps to multiply. The cutover is the same for blocks of 4096
+// samples.
+const maxScalarRestoreOrder = 6
 
 // maxScalarRestoreOrderNarrow is the largest order LPCRestoreNarrow routes to the
 // int32 scalar kernels (lpc_small_narrow.go); higher orders run LPCRestore. Tuned
-// from BenchmarkLPCRestoreNarrowOrder on an i7-1260P (P-core, min of 10 runs, ns
-// per 1000 samples, int64 LPCRestore / int32 kernel):
+// from BenchmarkLPCRestoreNarrowOrder and BenchmarkLPCRestoreSIMDOrder on the same
+// CPU (min of 10 runs, ns per 1000 samples, int32 kernel / AVX2 kernel):
 //
-//	order  1: 1300 / 1064    order  5: 1552 / 1333    order  9: 1962 / 2011
-//	order  2: 1525 / 1283    order  6: 1536 / 1311    order 10: 2403 / 2295
-//	order  3: 1512 / 1311    order  7: 1568 / 1508    order 11: 2593 / 2544
-//	order  4: 1533 / 1333    order  8: 1737 / 1765    order 12: 2577 / 2957
+//	order  1: 1490 / 2896    order  5: 2204 / 2913    order  9: 3982 / 2853
+//	order  2: 1884 / 2901    order  6: 2673 / 2910    order 10: 4492 / 2906
+//	order  3: 1875 / 2902    order  7: 3050 / 2912    order 11: 4852 / 2898
+//	order  4: 1832 / 2843    order  8: 3547 / 2912    order 12: 5359 / 2887
 //
-// The int32 kernel wins by 4-18% through order 7. From order 8 it is level or
-// slower, except at orders 10 and 11 where it is 4% and 2% faster; that is too
-// small, and orders 8 and 9 in between too level, to route past 7. An AVX2 int32
-// kernel (VPMULLD) was also measured and did not win consistently above it, so
-// there is none.
-const maxScalarRestoreOrderNarrow = 7
-
-// firstSIMDRestoreOrder backs FirstSIMDRestoreOrder: AVX2 takes orders
-// [max(minLPCRestoreOrder, maxScalarRestoreOrder+1), maxLPCRestoreOrder].
-func firstSIMDRestoreOrder() int {
-	if !hasAVX2 {
-		return 0
-	}
-	return max(minLPCRestoreOrder, maxScalarRestoreOrder+1)
-}
+// It equals maxScalarRestoreOrder, so on a CPU without AVX2 or BMI2 order 7 runs
+// the int64 scalar kernel, which is about 4% slower there than the int32 one.
+const maxScalarRestoreOrderNarrow = 6
 
 func addI32(dst, a, b []int32) {
 	if hasAVX2 && len(dst) >= minAVXElements {
@@ -198,32 +187,18 @@ func lpcResidualEncodeI32(res, samples, coeffs []int32, shift uint) {
 	lpcResidualEncodeGo(res, samples, coeffs, shift)
 }
 
-// lpcRestoreI32 dispatches the quantized-LPC decode recurrence. Each output
-// feeds the next prediction, so the kernel vectorizes only the per-output tap
-// dot product and pays off only once the order is large enough to amortize the
-// horizontal reduction; below that LPCRestore uses the specialized scalar kernels.
-func lpcRestoreI32(out, residual, coeffs []int32, shift uint) {
-	order := len(coeffs)
-	if hasAVX2 && order >= minLPCRestoreOrder && order <= maxLPCRestoreOrder && len(out)-order >= 1 {
-		// The kernel dots the ascending window out[i-order..i-1] with the
-		// coefficients reversed, so it lines up two contiguous loads. Reverse
-		// once into a stack array (no heap alloc; the array does not escape
-		// through the //go:noescape kernel).
-		var rc [maxLPCRestoreOrder]int32
-		for k := range order {
-			rc[k] = coeffs[order-1-k]
-		}
-		lpcRestoreAVX2(out, residual, rc[:order], shift)
-		return
-	}
-	lpcRestoreGo(out, residual, coeffs, shift)
-}
-
 //go:noescape
 func lpcResidualEncodeAVX2(res, samples, coeffs []int32, shift uint)
 
+// restoreSIMDLanes is the number of taps lpcRestoreAVX2 sums per vector.
+const restoreSIMDLanes = 8
+
 //go:noescape
-func lpcRestoreAVX2(out, residual, rcoeffs []int32, shift uint)
+func lpcRestoreAVX2(out, residual *int32, n int, coeffs *[restoreScalarTaps]int64, rcoeffs *[maxLPCRestoreOrder]int32, groups int, shift uint)
+
+func lpcRestoreKernel(out, residual *int32, n int, coeffs *[restoreScalarTaps]int64, rcoeffs *[maxLPCRestoreOrder]int32, groups int, shift uint) {
+	lpcRestoreAVX2(out, residual, n, coeffs, rcoeffs, groups, shift)
+}
 
 // riceSumsI32 dispatches the Rice per-parameter unary-bit sums. The AVX2 kernel
 // always writes the full riceParamCount (15) FLAC sums, so it is used only for

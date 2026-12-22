@@ -51,9 +51,9 @@ func TestDecodeSubframeSIMDMatchesScalar(t *testing.T) {
 			return int32(amp * (0.6*math.Sin(float64(i)*0.05) + 0.4*math.Sin(float64(i)*0.17)))
 		}},
 		// Several tones plus a little noise: at 24 bps this selects a high LPC
-		// order whose coefficients fail the narrow predicate, so it reaches the
-		// int64 SIMD restore kernel that the 16-bit signals (which pass it) no
-		// longer do.
+		// order whose coefficients fail the narrow predicate, so the wide route
+		// reaches the SIMD restore kernel; the 16-bit signals, which pass it, can
+		// reach that kernel only through the narrow route.
 		{"multi-tone-noise", func(i int, amp float64) int32 {
 			x := uint32(i)*2654435761 ^ 0x9e3779b9
 			x ^= x >> 15
@@ -67,9 +67,9 @@ func TestDecodeSubframeSIMDMatchesScalar(t *testing.T) {
 	}
 	p := paramsLevel(t, 8) // LPC enabled, so tonal signals pick LPC
 	var sawFixed bool      // kind 2, order 1..4
-	// Highest LPC order reached by subframes the decoder restores with int32
-	// accumulation (narrow) and with int64 accumulation (wide), classified by the
-	// predicate the decoder uses; -1 until one of that kind is seen.
+	// Highest LPC order reached by subframes the decoder restores through
+	// i32.LPCRestoreNarrow (narrow) and through i32.LPCRestore (wide), classified
+	// by the predicate the decoder uses; -1 until one of that kind is seen.
 	maxNarrowOrder, maxWideOrder := -1, -1
 	for _, bps := range []int{16, 24} {
 		amp := float64(int32(1)<<(bps-1)) - 1 // peak magnitude that fits the bps range
@@ -116,8 +116,9 @@ func TestDecodeSubframeSIMDMatchesScalar(t *testing.T) {
 	// the SIMD LPC restore kernel (orders from i32.FirstSIMDRestoreOrder, which
 	// tracks the per-architecture scalar ceiling and CPU features) is no longer
 	// exercised, this parity test would silently stop covering the wired code. The
-	// SIMD kernel is the int64 one, reached only by subframes that fail the narrow
-	// predicate, and the narrow route needs subframes that pass it.
+	// SIMD guard counts only subframes that fail the narrow predicate, because
+	// FirstSIMDRestoreOrder describes i32.LPCRestore; the narrow route has its own
+	// ceiling and needs subframes that pass the predicate.
 	if !sawFixed {
 		t.Fatal("no FIXED subframe exercised; parity test lost fixed-restore coverage")
 	}
@@ -125,7 +126,7 @@ func TestDecodeSubframeSIMDMatchesScalar(t *testing.T) {
 		t.Fatalf("LPC subframes: max narrow order %d, max wide order %d; the test must reach both restore routes", maxNarrowOrder, maxWideOrder)
 	}
 	if maxNarrowOrder < 1 {
-		t.Fatal("no narrow-eligible LPC subframe; parity test lost int32-accumulation coverage")
+		t.Fatal("no narrow-eligible LPC subframe; parity test lost narrow-route coverage")
 	}
 	first := i32.FirstSIMDRestoreOrder()
 	if first == 0 {

@@ -739,112 +739,113 @@ lpcenc_done:
     VZEROUPPER
     RET
 
-// func lpcRestoreAVX2(out, residual, rcoeffs []int32, shift uint)
+// func lpcRestoreAVX2(out, residual *int32, n int, coeffs *[restoreScalarTaps]int64, rcoeffs *[maxLPCRestoreOrder]int32, groups int, shift uint)
 // Quantized-LPC decode recurrence:
 //
-//	out[i] = residual[i] + int32((Σ_j coeffs[j]*out[i-1-j]) >> shift)
+//	out[i] = residual[i] + int32((sum of coeffs[j]*out[i-1-j]) >> shift)
 //
-// Each out[i] feeds the next prediction, so this cannot vectorize across i; only
-// the per-output tap dot product is vectorized. The caller passes rcoeffs, the
-// coefficients reversed (rcoeffs[k] = coeffs[order-1-k]), so the window
-// out[i-order..i-1] and rcoeffs line up as ascending contiguous loads:
-// Σ_k rcoeffs[k]*out[i-order+k] = Σ_j coeffs[j]*out[i-1-j]. The oldest vecTaps
-// taps are widened (VPMULDQ even/odd) into int64 accumulators and horizontally
-// summed; the newest scalarTaps are added scalar.
+// One sample per iteration, see lpc_restore_simd.go. out and residual point at
+// the first sample to restore, n >= 1 is the number of samples, and the
+// 4 + 8*groups samples before out are already restored. coeffs holds the four
+// newest taps. rcoeffs holds the older ones in groups of 8, newest group first and
+// oldest tap first within a group, which is the order a load of 8 samples has.
+// groups is 1..4. lpcRestoreSIMD sets all of this up.
 //
-// The split is not order mod 8: the newest samples out[i-1], out[i-2], ... were
-// just written by this loop's narrow 4-byte stores, and a wide 32-byte vector
-// load that overlaps a store still in the store buffer cannot forward and stalls
-// for ~15 cycles every output. So scalarTaps = ((order+6) & 7) + 2 always keeps
-// the newest 2..9 taps (which include out[i-1]) on forwardable scalar loads and
-// leaves vecTaps = order - scalarTaps (a multiple of 8) for the vector loop,
-// whose oldest samples have long since drained to L1. This is ~3x faster on the
-// order-is-a-multiple-of-8 cases than a naive order/8 split.
-// The dispatch gates order in [max(minLPCRestoreOrder, maxScalarRestoreOrder+1), 32] and n-order >= 1.
-TEXT ·lpcRestoreAVX2(SB), NOSPLIT, $0-80
-    MOVQ out_base+0(FP), R8
-    MOVQ out_len+8(FP), R12          // n
-    MOVQ residual_base+24(FP), SI
-    MOVQ rcoeffs_base+48(FP), R9
-    MOVQ rcoeffs_len+56(FP), R10      // order
-    MOVQ shift+72(FP), CX
+// Two of the four newest samples live in registers. The other two are reloaded,
+// which forwards from the store buffer: a 4-byte load matches the 4-byte store it
+// reads (see restoreScalarTaps for the wide loads that do not).
+//
+// VPMULDQ multiplies the even int32 lanes, so the odd lanes of the samples and of
+// the coefficients are shifted down for a second one. The shift is a SARXQ (BMI2):
+// SARQ by CL is slower on Intel cores and sits on the serial path.
+//
+// DI = out, SI = residual - out, R8 = end of out, CX = shift, DX = groups,
+// R9..R12 = coeffs[0..3], R13 = out[i-1], R15 = out[i-2], Y8..Y15 = rcoeffs, even
+// lanes then odd lanes per group. R14 is the goroutine register and stays untouched.
+TEXT ·lpcRestoreAVX2(SB), NOSPLIT, $0-56
+    MOVQ out+0(FP), DI
+    MOVQ residual+8(FP), SI
+    MOVQ n+16(FP), R8
+    MOVQ coeffs+24(FP), AX
+    MOVQ rcoeffs+32(FP), BX
+    MOVQ groups+40(FP), DX
+    MOVQ shift+48(FP), CX
+    LEAQ (DI)(R8*4), R8              // R8 = &out[n] (end sentinel)
+    SUBQ DI, SI                      // residual[i] is now (SI)(DI*1)
 
-    // warm-up: out[0:order] = residual[0:order]
-    XORQ AX, AX
-lpcdec_warmup:
-    MOVL (SI)(AX*4), DX
-    MOVL DX, (R8)(AX*4)
-    INCQ AX
-    CMPQ AX, R10
-    JL   lpcdec_warmup
+    MOVQ 0(AX), R9
+    MOVQ 8(AX), R10
+    MOVQ 16(AX), R11
+    MOVQ 24(AX), R12
+    VMOVDQU 0(BX), Y8                // group 1: taps 4..11
+    VPSRLQ  $32, Y8, Y9
+    VMOVDQU 32(BX), Y10              // group 2: taps 12..19
+    VPSRLQ  $32, Y10, Y11
+    VMOVDQU 64(BX), Y12              // group 3: taps 20..27
+    VPSRLQ  $32, Y12, Y13
+    VMOVDQU 96(BX), Y14              // group 4: taps 28..35, zero past 31
+    VPSRLQ  $32, Y14, Y15
+    MOVLQSX -4(DI), R13              // out[i-1]
+    MOVLQSX -8(DI), R15              // out[i-2]
 
-    LEAQ (R8)(R10*4), DI             // DI = &out[i],          i = order
-    MOVQ R8, BX                      // BX = &out[i-order],    = &out[0]
-    LEAQ (SI)(R10*4), SI             // SI = &residual[i]
-    LEAQ (R8)(R12*4), R8             // R8 = &out[n] (end sentinel; R12 still = n)
-
-    // scalarTaps = ((order+6) & 7) + 2 ; vecTaps = order - scalarTaps ; numVec = vecTaps/8.
-    // vecTaps = numVec*8, so the scalar leftover starts at tap numVec*8 (R13<<3).
-    MOVQ R10, AX
-    ADDQ $6, AX
-    ANDQ $7, AX
-    ADDQ $2, AX                      // AX = scalarTaps (2..9)
-    MOVQ R10, R13
-    SUBQ AX, R13                     // R13 = vecTaps (>=0, multiple of 8)
-    SHRQ $3, R13                     // R13 = numVec
-
-lpcdec_out:
-    CMPQ DI, R8
-    JGE  lpcdec_done
-    VPXOR Y0, Y0, Y0                 // acc_even = 0
-    VPXOR Y1, Y1, Y1                 // acc_odd  = 0
-    XORQ R11, R11                    // byte offset into window/coeffs
-    MOVQ R13, AX                     // groups remaining
-    TESTQ AX, AX
-    JZ   lpcdec_reduce
-lpcdec_vec:
-    VMOVDQU (BX)(R11*1), Y2          // W = out[i-order+gi*8 ..]
-    VMOVDQU (R9)(R11*1), Y3          // C = rcoeffs[gi*8 ..]
-    VPMULDQ Y3, Y2, Y5              // even lanes products
-    VPADDQ  Y5, Y0, Y0
-    VPSRLQ  $32, Y2, Y4             // odd int32 lanes into low halves
-    VPSRLQ  $32, Y3, Y6
-    VPMULDQ Y6, Y4, Y4             // odd lanes products
-    VPADDQ  Y4, Y1, Y1
-    ADDQ $32, R11
-    DECQ AX
-    JNZ  lpcdec_vec
+lpcdec_loop:
+    VMOVDQU -48(DI), Y0              // out[i-12..i-5]
+    VPMULDQ Y8, Y0, Y1               // even lanes products
+    VPSRLQ  $32, Y0, Y0
+    VPMULDQ Y9, Y0, Y0               // odd lanes products
+    VPADDQ  Y0, Y1, Y1               // Y1 = sum of the vector taps (int64x4)
+    CMPQ DX, $2
+    JLT  lpcdec_reduce               // 1 group
+    JEQ  lpcdec_group2
+    CMPQ DX, $3
+    JEQ  lpcdec_group3
+    VMOVDQU -144(DI), Y0             // out[i-36..i-29]
+    VPMULDQ Y14, Y0, Y2
+    VPSRLQ  $32, Y0, Y0
+    VPMULDQ Y15, Y0, Y0
+    VPADDQ  Y2, Y1, Y1
+    VPADDQ  Y0, Y1, Y1
+lpcdec_group3:
+    VMOVDQU -112(DI), Y0             // out[i-28..i-21]
+    VPMULDQ Y12, Y0, Y2
+    VPSRLQ  $32, Y0, Y0
+    VPMULDQ Y13, Y0, Y0
+    VPADDQ  Y2, Y1, Y1
+    VPADDQ  Y0, Y1, Y1
+lpcdec_group2:
+    VMOVDQU -80(DI), Y0              // out[i-20..i-13]
+    VPMULDQ Y10, Y0, Y2
+    VPSRLQ  $32, Y0, Y0
+    VPMULDQ Y11, Y0, Y0
+    VPADDQ  Y2, Y1, Y1
+    VPADDQ  Y0, Y1, Y1
 lpcdec_reduce:
-    VPADDQ Y1, Y0, Y0               // S = acc_even + acc_odd (int64x4)
-    VEXTRACTI128 $1, Y0, X2         // high 128
-    VPADDQ X2, X0, X0              // [s0,s1] = low2 + high2
-    VPSHUFD $0xEE, X0, X2          // [s1,s1,..]
-    VPADDQ X2, X0, X0             // low qword = s0 + s1
-    MOVQ X0, AX                    // AX = vector partial sum (int64)
-    // scalar leftover taps k = numVec*8 .. order-1
-    MOVQ R13, DX
-    SHLQ $3, DX                    // DX = k
-lpcdec_rem:
-    CMPQ DX, R10
-    JGE  lpcdec_pred
-    MOVLQSX (R9)(DX*4), R11        // rcoeffs[k]
-    MOVLQSX (BX)(DX*4), CX         // out[i-order+k] (CX reloaded as shift below)
-    IMULQ   CX, R11
-    ADDQ    R11, AX
-    INCQ    DX
-    JMP     lpcdec_rem
-lpcdec_pred:
-    MOVQ shift+72(FP), CX          // CL = shift
-    SARQ CX, AX                    // pred = sum >> shift (arithmetic)
-    MOVL (SI), DX                  // residual[i]
-    ADDL AX, DX                    // + pred (low 32)
-    MOVL DX, (DI)                  // out[i]
-    ADDQ $4, DI
-    ADDQ $4, BX
-    ADDQ $4, SI
-    JMP  lpcdec_out
+    VEXTRACTI128 $1, Y1, X2          // high 128
+    VPADDQ X2, X1, X1                // [s0,s1] = low2 + high2
+    VPUNPCKHQDQ X1, X1, X2           // [s1,s1]
+    VPADDQ X2, X1, X1                // low qword = s0 + s1
+    VMOVQ  X1, AX                    // AX = sum, scalar taps still to come
 
-lpcdec_done:
+    MOVLQSX -16(DI), BX              // out[i-4]
+    IMULQ   R12, BX
+    ADDQ    BX, AX
+    MOVLQSX -12(DI), BX              // out[i-3]
+    IMULQ   R11, BX
+    ADDQ    BX, AX
+    MOVQ    R15, BX                  // out[i-2]
+    IMULQ   R10, BX
+    ADDQ    BX, AX
+    MOVQ    R13, R15                 // out[i-1] is out[i-2] of the next sample
+    IMULQ   R9, R13                  // last, it waits for the previous sample
+    ADDQ    R13, AX
+
+    SARXQ   CX, AX, AX               // pred = sum >> shift (arithmetic)
+    ADDL    (SI)(DI*1), AX           // + residual[i] (low 32), read before the store
+    MOVL    AX, (DI)                 // out[i]
+    MOVLQSX AX, R13
+    ADDQ $4, DI
+    CMPQ DI, R8
+    JB   lpcdec_loop
     VZEROUPPER
     RET
 

@@ -5,8 +5,9 @@
 //
 // These kernels were originally developed in github.com/tphakala/simd (the i32
 // package) and are vendored here so the codec owns its hot path end-to-end and
-// can evolve the kernels without a cross-repo release round-trip. Feature
-// detection still rides on github.com/tphakala/simd/cpu.
+// can evolve the kernels without a cross-repo release round-trip. The LPC restore
+// kernels (see lpc_restore_simd.go) were written here instead. Feature detection
+// still rides on github.com/tphakala/simd/cpu.
 //
 // All functions automatically select the optimal implementation based on
 // runtime CPU feature detection and fall back to a pure-Go implementation on

@@ -37,19 +37,20 @@ package i32
 const maxLPCShift = 63
 
 // maxLPCRestoreOrder caps the predictor order the SIMD decode kernels accept. It
-// matches FLAC's maximum LPC order (32) and sizes the stack array the dispatch
-// reverses the coefficients into, so the reversal stays allocation-free. Orders
-// above it fall back to the pure-Go recurrence.
+// matches FLAC's maximum LPC order (32) and sizes the stack array lpcRestoreSIMD
+// lays the older taps out in, padded to whole vector groups, so that stays
+// allocation-free. Orders above it fall back to the pure-Go recurrence.
 const maxLPCRestoreOrder = 32
 
 // FirstSIMDRestoreOrder returns the smallest predictor order LPCRestore
 // dispatches to a SIMD decode kernel (AVX2 on amd64, NEON on arm64) on this
 // build and CPU; every order from it through maxLPCRestoreOrder takes the
-// SIMD kernel when the block is longer than the order (otherwise LPCRestore
-// copies the residual). It returns 0 when no order does: builds without a SIMD restore
-// kernel, or a CPU (or GODEBUG setting) without the required feature. It is
-// derived from the same constants and CPU flag LPCRestore routes on, so tests
-// can assert their reach against it.
+// SIMD kernel once the block is longer than the scalar head lpcRestoreSIMD restores
+// first (shorter blocks are restored in pure Go). It returns 0 when no
+// order does: builds without a SIMD restore kernel, or a CPU (or GODEBUG setting)
+// without the required features, AVX2 and BMI2 on amd64. It is derived from the
+// same constants and CPU gate LPCRestore routes on, so tests can assert their
+// reach against it.
 func FirstSIMDRestoreOrder() int { return firstSIMDRestoreOrder() }
 
 // maxLPCShiftNarrow is the largest shift the int32-accumulating kernels handle.
