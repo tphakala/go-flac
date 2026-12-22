@@ -843,13 +843,21 @@ func appendPacked(dst []byte, fr *frame.Frame, bytesPS int) []byte {
 			}
 		}
 	case 3:
-		for i := range fr.BlockSize {
-			for ch := range nch {
-				v := uint32(fr.Channels[ch][i])
-				dst[idx] = byte(v)
-				dst[idx+1] = byte(v >> 8)
-				dst[idx+2] = byte(v >> 16)
-				idx += 3
+		// As in the 16-bit case, with the stores packLE24Pair describes.
+		switch nch {
+		case 1:
+			packLE24Mono(dst[idx:], fr.Channels[0], fr.BlockSize)
+		case 2:
+			packLE24Stereo(dst[idx:], fr.Channels[0], fr.Channels[1], fr.BlockSize)
+		default:
+			for i := range fr.BlockSize {
+				for ch := range nch {
+					v := uint32(fr.Channels[ch][i])
+					dst[idx] = byte(v)
+					dst[idx+1] = byte(v >> 8)
+					dst[idx+2] = byte(v >> 16)
+					idx += 3
+				}
 			}
 		}
 	case 4:

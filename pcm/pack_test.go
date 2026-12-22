@@ -212,3 +212,31 @@ func TestPackLE16NegativeTruncation(t *testing.T) {
 		t.Fatalf("stereo negatives: got % x, want % x", gotStereo, wantStereo)
 	}
 }
+
+// TestAppendPacked24MatchesScalar pins the 3-byte case of appendPacked, on top of a
+// non-empty prefix, for the widened mono and stereo stores and the byte loop. The
+// samples use all 32 bits, so bits that leak from one sample into the next show up,
+// and the channels differ, so a swap does too.
+func TestAppendPacked24MatchesScalar(t *testing.T) {
+	prefix := []byte{0xDE, 0xAD, 0xBE, 0xEF, 0x55}
+	for _, nch := range []int{1, 2, 3} {
+		for _, n := range []int{0, 1, 2, 3, 4, 5, 4095, 4096, 4097} {
+			fr := &frame.Frame{BlockSize: n, Channels: make([][]int32, nch)}
+			for c := range fr.Channels {
+				fr.Channels[c] = make([]int32, n)
+			}
+			samples := make([]int32, 0, n*nch)
+			for i := range n {
+				for c := range nch {
+					v := int32(uint32(i*nch+c+1) * 0x9E3779B1) // scrambled, about half of them negative
+					fr.Channels[c][i] = v
+					samples = append(samples, v)
+				}
+			}
+			want := append(bytes.Clone(prefix), packLE(samples, 24)...)
+			if got := appendPacked(bytes.Clone(prefix), fr, 3); !bytes.Equal(got, want) {
+				t.Errorf("channels=%d n=%d: packed bytes differ from the scalar reference", nch, n)
+			}
+		}
+	}
+}

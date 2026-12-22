@@ -106,7 +106,7 @@ func TestFrameTapRecordsExactFrameBytesConstant(t *testing.T) {
 }
 
 // TestFrameTapRecordsExactFrameBytesEncoded encodes several frames of non-constant PCM
-// (forcing Rice-coded residuals, hence real ReadUnary in the decoder) and asserts the
+// (forcing Rice-coded residuals, so the decoder runs the Rice reader) and asserts the
 // recording tap reproduces each frame's exact encoded bytes, the CRC-16 verifies, and
 // the decoded samples round-trip. This exercises the tap timing through unary reads,
 // the header-to-body tap handoff, and the final SkipToByteBoundary + CRC-16 snapshot.

@@ -40,7 +40,7 @@ type Reader struct {
 	r       int       // load cursor: count of buf bytes already shifted into acc
 	w       int       // valid-byte count in buf (buf[:w] valid)
 	acc     uint64    // bit accumulator, left-aligned: next bit to serve is bit 63
-	nbits   uint      // number of valid bits currently in acc, 0..64
+	nbits   uint      // number of valid bits currently in acc: 0..63 between calls, 64 only right after fill
 	tap     ByteTap
 	rtap    ByteRangeTap // set when tap also folds byte ranges in bulk; drives deferred mode
 	tapCur  int          // buf index of the next byte to hand to tap (consumption cursor)

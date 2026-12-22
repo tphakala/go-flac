@@ -156,3 +156,45 @@ func packLE16Stereo(dst []byte, left, right []int32, n int) {
 		binary.LittleEndian.PutUint32(dst[4*i:], uint32(uint16(left[i]))|uint32(uint16(right[i]))<<16)
 	}
 }
+
+// packLE24Mono writes src[:n] as n consecutive little-endian 24-bit samples into
+// dst, two samples per packLE24Pair and an odd last one byte by byte. It is the
+// widened analogue of appendPacked's scalar 24-bit store. dst must hold at least 3*n
+// bytes.
+func packLE24Mono(dst []byte, src []int32, n int) {
+	dst = dst[:3*n]
+	src = src[:n]
+	i := 0
+	for ; i+2 <= n; i += 2 {
+		packLE24Pair(dst[3*i:], src[i], src[i+1])
+	}
+	if i < n {
+		v := uint32(src[i])
+		dst[3*i] = byte(v)
+		dst[3*i+1] = byte(v >> 8)
+		dst[3*i+2] = byte(v >> 16)
+	}
+}
+
+// packLE24Stereo interleaves left[:n] and right[:n] as little-endian 24-bit pairs
+// (L0,R0,L1,R1,...) into dst, one packLE24Pair per stereo frame. dst must hold at
+// least 6*n bytes.
+func packLE24Stereo(dst []byte, left, right []int32, n int) {
+	dst = dst[:6*n]
+	left = left[:n]
+	right = right[:n]
+	for i := range left {
+		packLE24Pair(dst[6*i:], left[i], right[i])
+	}
+}
+
+// packLE24Pair writes the low 24 bits of a and then of b, little-endian, into
+// dst[:6]. One 32-bit and one 16-bit store cover the 6 bytes exactly, so nothing
+// past them is written. A 64-bit store is not used: on 32-bit x86 it was slower than
+// writing byte by byte. The mask on a and the left shift of b drop the bits above
+// the 24th, so a negative sample does not sign-extend into its neighbour.
+func packLE24Pair(dst []byte, a, b int32) {
+	dst = dst[:6]
+	binary.LittleEndian.PutUint32(dst, uint32(a)&0xFFFFFF|uint32(b)<<24)
+	binary.LittleEndian.PutUint16(dst[4:], uint16(uint32(b)>>8))
+}
