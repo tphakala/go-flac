@@ -277,21 +277,11 @@ func TestLPCRestoreSmallOrder_Random(t *testing.T) {
 	}
 }
 
-// TestFirstSIMDRestoreOrder_ContiguousWithScalarCeiling pins that the scalar
-// route and the SIMD range leave no gap and do not overlap: the SIMD range
-// starts right after the scalar ceiling, or does not exist (0).
-func TestFirstSIMDRestoreOrder_ContiguousWithScalarCeiling(t *testing.T) {
-	first := FirstSIMDRestoreOrder()
-	if first != 0 && (first != maxScalarRestoreOrder+1 || first > maxLPCRestoreOrder) {
-		t.Fatalf("FirstSIMDRestoreOrder() = %d, want 0 or %d (<= %d)",
-			first, maxScalarRestoreOrder+1, maxLPCRestoreOrder)
-	}
-}
-
 // TestLPCRestoreDispatch_ParityWithGo is untagged and goes through the public
 // LPCRestore, so it covers the per-architecture scalar routing and lpcRestoreI32 on
 // every build variant (amd64, arm64 and the generic fallback). Under
-// GODEBUG=cpu.avx2=off it also covers lpcRestoreGo above the scalar ceiling.
+// GODEBUG=cpu.avx2=off it also covers the amd64 fallback: the unrolled kernels
+// through maxScalarKernelOrder and lpcRestoreGo above them.
 func TestLPCRestoreDispatch_ParityWithGo(t *testing.T) {
 	for order := 1; order <= maxLPCRestoreOrder; order++ {
 		coeffs := smallCoeffFamilies[0].coeffs(order)

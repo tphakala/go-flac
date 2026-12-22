@@ -2,9 +2,9 @@
 
 go-flac is an independent, clean-room reimplementation of the FLAC codec. The
 codec logic here is original work licensed under the MIT License (see LICENSE).
-The one block of code with external provenance is the int32 SIMD kernel package
-under internal/i32, vendored from the author's own MIT-licensed
-github.com/tphakala/simd project; see the SIMD section below.
+The one block of code with external provenance is the int32 SIMD kernels under
+internal/i32, except the LPC restore kernels, vendored from the author's own
+MIT-licensed github.com/tphakala/simd project; see the SIMD section below.
 
 The following projects were used only as algorithm references or design
 inspiration, as noted. They are credited here in gratitude; none of their code
@@ -46,8 +46,10 @@ not a copy.
   kernels at runtime with a pure-Go fallback on other CPUs and short inputs; every
   kernel is bit-identical to the scalar path, so the encoded stream is byte-for-byte
   the same with or without SIMD (the rice/lpc parity tests assert this on both the
-  SIMD and pure-Go paths).
+  SIMD and pure-Go paths). The LPC restore kernels on the decode side were
+  written for go-flac and are not part of the vendored set.
 - github.com/tphakala/simd also remains a normal module dependency for the parts
   that did not move in-tree: simd/cpu (CPU feature detection, used by the vendored
   kernels' dispatch), simd/f64 (LPC autocorrelation), and simd/crc (FLAC CRC-16).
-  Its only transitive dependency is golang.org/x/sys.
+  The only transitive dependency of the shipped code is golang.org/x/sys.
+  golang.org/x/arch is listed in go.mod because a test imports simd/asmcheck.

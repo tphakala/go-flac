@@ -656,89 +656,98 @@ lpcenc_neon_tail_tap:
 lpcenc_neon_done:
     RET
 
-// func lpcRestoreNEON(out, residual, rcoeffs []int32, shift uint)
+// func lpcRestoreNEON(out, residual *int32, n int, coeffs *[restoreScalarTaps]int64, rcoeffs *[maxLPCRestoreOrder]int32, groups int, shift uint)
 // Quantized-LPC decode recurrence:
 //
-//	out[i] = residual[i] + int32((Σ_j coeffs[j]*out[i-1-j]) >> shift)
+//	out[i] = residual[i] + int32((sum of coeffs[j]*out[i-1-j]) >> shift)
 //
-// Serial across i, so only the per-output tap dot product is vectorized. The
-// caller passes rcoeffs (coeffs reversed), so the ascending window out[i-order..]
-// and rcoeffs line up. The newest scalarTaps taps (which include the just-stored
-// out[i-1]) are summed scalar to keep them on forwardable narrow loads; the
-// oldest vecTaps (a multiple of 4) are widened (SMLAL/SMLAL2) into int64
-// accumulators, summed (ADD.2D), and folded to a scalar (ADDP). scalarTaps =
-// ((order+2) & 3) + 2 keeps the newest 2..5 taps scalar. The dispatch gates order
-// in [max(minNEONRestoreOrder, maxScalarRestoreOrder+1), 32] and n-order >= 1.
-TEXT ·lpcRestoreNEON(SB), NOSPLIT, $0-80
-    MOVD out_base+0(FP), R5
-    MOVD out_len+8(FP), R4           // n
-    MOVD residual_base+24(FP), R1
-    MOVD rcoeffs_base+48(FP), R2
-    MOVD rcoeffs_len+56(FP), R3      // order
-    MOVD shift+72(FP), R6
+// One sample per iteration, see lpc_restore_simd.go. out and residual point at
+// the first sample to restore, n >= 1 is the number of samples, and the
+// 4 + 4*groups samples before out are already restored. coeffs holds the four
+// newest taps. rcoeffs holds the older ones in groups of 4, newest group first and
+// oldest tap first within a group, which is the order a load of 4 samples has.
+// groups is 1..7. lpcRestoreSIMD sets all of this up.
+//
+// The four newest samples live in registers (see restoreScalarTaps).
+//
+// R0 = out, R1 = residual, R2 = end of out, R5 = groups, R6 = shift,
+// R7..R10 = coeffs[0..3], R11..R14 = out[i-1]..out[i-4], V16..V22 = rcoeffs.
+TEXT ·lpcRestoreNEON(SB), NOSPLIT, $0-56
+    MOVD out+0(FP), R0
+    MOVD residual+8(FP), R1
+    MOVD n+16(FP), R2
+    MOVD coeffs+24(FP), R3
+    MOVD rcoeffs+32(FP), R4
+    MOVD groups+40(FP), R5
+    MOVD shift+48(FP), R6
+    ADD R2<<2, R0, R2                // R2 = &out[n] (end sentinel)
 
-    // warm-up: out[0:order] = residual[0:order]
-    MOVD R5, R10
-    MOVD R1, R11
-    MOVD R3, R9
-lpcdec_neon_warmup:
-    MOVW.P 4(R11), R12
-    MOVW.P R12, 4(R10)
-    SUB $1, R9
-    CBNZ R9, lpcdec_neon_warmup
+    MOVD 0(R3), R7
+    MOVD 8(R3), R8
+    MOVD 16(R3), R9
+    MOVD 24(R3), R10
+    FMOVQ 0(R4), F16                 // group 1: taps 4..7
+    FMOVQ 16(R4), F17                // group 2: taps 8..11
+    FMOVQ 32(R4), F18                // group 3: taps 12..15
+    FMOVQ 48(R4), F19                // group 4: taps 16..19
+    FMOVQ 64(R4), F20                // group 5: taps 20..23
+    FMOVQ 80(R4), F21                // group 6: taps 24..27
+    FMOVQ 96(R4), F22                // group 7: taps 28..31
+    MOVW -4(R0), R11                 // out[i-1]
+    MOVW -8(R0), R12                 // out[i-2]
+    MOVW -12(R0), R13                // out[i-3]
+    MOVW -16(R0), R14                // out[i-4]
 
-    LSL $2, R4, R10
-    ADD R5, R10, R0                  // R0 = &out[n] (end sentinel)
-    MOVD R5, R7                      // R7 = &out[i-order] (window base, i=order -> &out[0])
-    LSL $2, R3, R10
-    ADD R5, R10, R5                  // R5 = &out[order]
-    ADD R1, R10, R1                  // R1 = &residual[order]
-    // scalarTaps = ((order+2) & 3) + 2 ; vecTaps = order - scalarTaps ; numVec = vecTaps/4
-    ADD $2, R3, R10
-    AND $3, R10, R10
-    ADD $2, R10, R10                 // scalarTaps (2..5)
-    SUB R10, R3, R8                  // vecTaps (multiple of 4)
-    LSR $2, R8, R8                   // R8 = numVec
-
-lpcdec_neon_out:
-    CMP R0, R5
-    BHS lpcdec_neon_done
-    WORD $0x6f00e400                 // MOVI V0.2D, #0x0   (acc_lo)
-    WORD $0x6f00e401                 // MOVI V1.2D, #0x0   (acc_hi)
-    MOVD R7, R10                     // window ptr = &out[i-order]
-    MOVD R2, R11                     // rcoeffs ptr
-    MOVD R8, R13                     // groups remaining = numVec
-    CBZ R13, lpcdec_neon_reduce
-lpcdec_neon_vec:
-    VLD1.P 16(R10), [V2.S4]          // W = out[i-order + g*4 ..]
-    VLD1.P 16(R11), [V3.S4]          // rcoeffs[g*4 ..]
-    WORD $0x0ea38040                 // SMLAL V0.2D, V2.2S, V3.2S
-    WORD $0x4ea38041                 // SMLAL2 V1.2D, V2.4S, V3.4S
-    SUB $1, R13
-    CBNZ R13, lpcdec_neon_vec
+lpcdec_neon_loop:
+    FMOVQ -32(R0), F0                // out[i-8..i-5]
+    VSMULL  V0.S2, V16.S2, V1.D2     // V1 = sum of the vector taps (int64x2)
+    VSMLAL2 V0.S4, V16.S4, V1.D2
+    CMP $1, R5
+    BEQ lpcdec_neon_reduce
+    FMOVQ -48(R0), F0                // out[i-12..i-9]
+    VSMLAL  V0.S2, V17.S2, V1.D2
+    VSMLAL2 V0.S4, V17.S4, V1.D2
+    CMP $2, R5
+    BEQ lpcdec_neon_reduce
+    FMOVQ -64(R0), F0                // out[i-16..i-13]
+    VSMLAL  V0.S2, V18.S2, V1.D2
+    VSMLAL2 V0.S4, V18.S4, V1.D2
+    CMP $3, R5
+    BEQ lpcdec_neon_reduce
+    FMOVQ -80(R0), F0                // out[i-20..i-17]
+    VSMLAL  V0.S2, V19.S2, V1.D2
+    VSMLAL2 V0.S4, V19.S4, V1.D2
+    CMP $4, R5
+    BEQ lpcdec_neon_reduce
+    FMOVQ -96(R0), F0                // out[i-24..i-21]
+    VSMLAL  V0.S2, V20.S2, V1.D2
+    VSMLAL2 V0.S4, V20.S4, V1.D2
+    CMP $5, R5
+    BEQ lpcdec_neon_reduce
+    FMOVQ -112(R0), F0               // out[i-28..i-25]
+    VSMLAL  V0.S2, V21.S2, V1.D2
+    VSMLAL2 V0.S4, V21.S4, V1.D2
+    CMP $6, R5
+    BEQ lpcdec_neon_reduce
+    FMOVQ -128(R0), F0               // out[i-32..i-29]
+    VSMLAL  V0.S2, V22.S2, V1.D2
+    VSMLAL2 V0.S4, V22.S4, V1.D2
 lpcdec_neon_reduce:
-    WORD $0x4ee18400                 // ADD V0.2D, V0.2D, V1.2D
-    WORD $0x5ef1b800                 // ADDP D0, V0.2D
-    FMOVD F0, R12                    // R12 = vector partial sum (int64)
-    // scalar leftover taps: R10/R11 already advanced to tap = vecTaps
-lpcdec_neon_rem:
-    CMP R5, R10
-    BHS lpcdec_neon_pred
-    MOVW.P 4(R10), R13               // out[i-order+k]
-    MOVW.P 4(R11), R9                // rcoeffs[k]
-    MUL R13, R9, R13
-    ADD R13, R12, R12                // acc += rcoeffs[k]*out[i-order+k]
-    B   lpcdec_neon_rem
-lpcdec_neon_pred:
-    ASR R6, R12, R12                 // pred = acc >> shift (arithmetic)
-    MOVW (R1), R13                   // residual[i]
-    ADDW R12, R13, R13               // + pred
-    MOVW.P R13, 4(R5)                // out[i]
-    ADD $4, R1                       // &residual[i]++
-    ADD $4, R7                       // window base++
-    B   lpcdec_neon_out
-
-lpcdec_neon_done:
+    VADDP V1.D2, V1.D2, V1.D2
+    FMOVD F1, R15                    // R15 = sum, scalar taps still to come
+    SMADDL R10, R15, R14, R15        // + coeffs[3]*out[i-4]
+    SMADDL R9, R15, R13, R15         // + coeffs[2]*out[i-3]
+    SMADDL R8, R15, R12, R15         // + coeffs[1]*out[i-2]
+    SMADDL R7, R15, R11, R15         // + coeffs[0]*out[i-1], last: it waits for the previous sample
+    ASR R6, R15, R15                 // pred = sum >> shift (arithmetic)
+    MOVW.P 4(R1), R16                // residual[i], read before the store
+    MOVD R13, R14
+    MOVD R12, R13
+    MOVD R11, R12
+    ADDW R15, R16, R11               // low 32 bits, all SMADDL reads of it
+    MOVW.P R11, 4(R0)                // out[i]
+    CMP R2, R0
+    BLO lpcdec_neon_loop
     RET
 
 // func riceSumsNEON(sums []uint64, res []int32)

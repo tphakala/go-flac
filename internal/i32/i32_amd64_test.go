@@ -293,7 +293,6 @@ func TestAVX2Kernels_AllocFree(t *testing.T) {
 		{"fixedAbsSumsAVX2", func() { fixedAbsSumsAVX2(a, &fasSums) }},
 		{"riceSumsHighAVX2", func() { riceSumsHighAVX2(riceHi, a) }},
 		{"lpcResidualEncodeAVX2", func() { lpcResidualEncodeAVX2(dst, a, lpcAllocCoeffs, 12) }},
-		{"lpcRestoreAVX2", func() { lpcRestoreAVX2(dst, a, lpcAllocCoeffs, 12) }},
 	}
 	for _, c := range checks {
 		if got := testing.AllocsPerRun(100, c.fn); got != 0 {
@@ -350,61 +349,6 @@ func TestLPCResidualEncodeAVX2_NoOverwrite(t *testing.T) {
 	for i := n; i < len(res); i++ {
 		if res[i] != math.MaxInt32 {
 			t.Errorf("lpcResidualEncodeAVX2 wrote past end at res[%d] = %d", i, res[i])
-		}
-	}
-}
-
-func TestLPCRestoreAVX2_ParityWithGo(t *testing.T) {
-	if !cpu.X86.AVX2 {
-		t.Skip("AVX2 not available")
-	}
-	for _, n := range paritySizes {
-		res := make([]int32, n)
-		fillLPCSamples(res) // arbitrary residual stream
-		for _, coeffs := range lpcCoeffSets() {
-			order := len(coeffs)
-			if order < minLPCRestoreOrder || order > maxLPCRestoreOrder || n-order < 1 {
-				continue // outside the AVX2 kernel range, other paths handle these
-			}
-			rc := reverseCoeffs(coeffs)
-			for _, shift := range lpcShifts {
-				gotAVX := make([]int32, n)
-				gotGo := make([]int32, n)
-				lpcRestoreAVX2(gotAVX, res, rc, shift)
-				lpcRestoreGo(gotGo, res, coeffs, shift)
-				for i := range gotGo {
-					if gotAVX[i] != gotGo[i] {
-						t.Fatalf("n=%d order=%d shift=%d lpcRestoreAVX2[%d] = %d, want %d (Go)",
-							n, order, shift, i, gotAVX[i], gotGo[i])
-					}
-				}
-			}
-		}
-	}
-}
-
-// TestLPCRestoreAVX2_NoOverwrite guards the output tail: an order-12 predictor
-// over 35 outputs exercises both the vector groups and the scalar tap remainder.
-func TestLPCRestoreAVX2_NoOverwrite(t *testing.T) {
-	if !cpu.X86.AVX2 {
-		t.Skip("AVX2 not available")
-	}
-	const n = 35
-	coeffs := make([]int32, 12)
-	for j := range coeffs {
-		coeffs[j] = int32(1000 - 137*j)
-	}
-	res := make([]int32, n)
-	fillLPCSamples(res)
-	rc := reverseCoeffs(coeffs)
-	out := make([]int32, n+4)
-	for i := range out {
-		out[i] = math.MaxInt32 // sentinel
-	}
-	lpcRestoreAVX2(out[:n], res, rc, 10)
-	for i := n; i < len(out); i++ {
-		if out[i] != math.MaxInt32 {
-			t.Errorf("lpcRestoreAVX2 wrote past end at out[%d] = %d", i, out[i])
 		}
 	}
 }
@@ -595,60 +539,25 @@ func TestRiceSumsHighAVX2_NoOverwrite(t *testing.T) {
 	}
 }
 
-// BenchmarkLPCRestoreAVX2Order times the AVX2 recurrence kernel directly, so the
-// SIMD side of the scalar cutover stays measurable whatever LPCRestore routes.
-func BenchmarkLPCRestoreAVX2Order(b *testing.B) {
-	if !cpu.X86.AVX2 {
-		b.Skip("AVX2 not available")
-	}
-	src, dst := benchSrcDst()
-	for _, order := range []int{8, 9, 10, 11, 12} {
-		rc := reverseCoeffs(benchLPCCoeffs(order))
-		b.Run("o"+itoa(order), func(b *testing.B) {
-			b.SetBytes(benchN * 4 * 2)
-			for b.Loop() {
-				lpcRestoreAVX2(dst, src, rc, 12)
-			}
-		})
-	}
-}
-
-// TestFirstSIMDRestoreOrder_MatchesAVX2Dispatch checks FirstSIMDRestoreOrder
-// against the routing condition LPCRestore and lpcRestoreI32 apply, both with
-// the detected AVX2 flag and with it forced off.
-func TestFirstSIMDRestoreOrder_MatchesAVX2Dispatch(t *testing.T) {
-	check := func(t *testing.T) {
-		t.Helper()
-		first := FirstSIMDRestoreOrder()
-		for order := 1; order <= maxLPCRestoreOrder; order++ {
-			wantSIMD := order > maxScalarRestoreOrder && hasAVX2 &&
-				order >= minLPCRestoreOrder && order <= maxLPCRestoreOrder
-			if gotSIMD := first != 0 && order >= first; gotSIMD != wantSIMD {
-				t.Fatalf("order %d: SIMD=%v, router says %v (first=%d, hasAVX2=%v)",
-					order, gotSIMD, wantSIMD, first, hasAVX2)
-			}
-		}
-	}
-	t.Run("detected", check)
-	t.Run("avx2 off", func(t *testing.T) {
-		saved := hasAVX2
-		hasAVX2 = false
-		t.Cleanup(func() { hasAVX2 = saved })
-		if got := FirstSIMDRestoreOrder(); got != 0 {
-			t.Fatalf("FirstSIMDRestoreOrder() = %d with AVX2 off, want 0", got)
-		}
-		check(t)
-	})
-}
-
 // wantMaxScalarRestoreOrderNarrow is the narrow scalar ceiling measured for this
 // architecture (see the table at maxScalarRestoreOrderNarrow). It is a literal
 // so that a retune has to change the test as well, which keeps
 // TestLPCRestoreNarrow_EdgeOfPredicate from comparing the constant with itself.
-const wantMaxScalarRestoreOrderNarrow = 7
+const wantMaxScalarRestoreOrderNarrow = 6
 
 func TestMaxScalarRestoreOrderNarrow_IsTheMeasuredCeiling(t *testing.T) {
 	if maxScalarRestoreOrderNarrow != wantMaxScalarRestoreOrderNarrow {
 		t.Fatalf("maxScalarRestoreOrderNarrow = %d, want %d", maxScalarRestoreOrderNarrow, wantMaxScalarRestoreOrderNarrow)
+	}
+}
+
+// TestLPCRestoreSIMD_GateFeatures pins the CPU features the restore kernel is
+// gated on. It uses SARXQ, a BMI2 instruction the static checks do not model, and
+// CPUs with AVX2 normally have BMI2, so it takes a run with GODEBUG=cpu.bmi2=off
+// to tell a gate that lost BMI2 from a correct one.
+func TestLPCRestoreSIMD_GateFeatures(t *testing.T) {
+	want := cpu.X86.AVX2 && cpu.X86.BMI2
+	if got := FirstSIMDRestoreOrder() != 0; got != want {
+		t.Fatalf("SIMD restore enabled = %v, want %v (AVX2=%v, BMI2=%v)", got, want, cpu.X86.AVX2, cpu.X86.BMI2)
 	}
 }

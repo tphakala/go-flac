@@ -159,6 +159,15 @@ func FuzzI32LPC(f *testing.F) {
 		LPCRestore(out, res, coeffs, shift)
 		lpcRestoreGo(outRef, resRef, coeffs, shift)
 		equalI32(t, "LPCRestore", out, outRef)
+
+		// Called directly, the dispatcher runs the SIMD kernel, where there is
+		// one, at the orders LPCRestore keeps on the scalar kernels too.
+		clear(out)
+		lpcRestoreI32(out, res, coeffs, shift)
+		equalI32(t, "lpcRestoreI32", out, outRef)
+
+		lpcRestoreI32(res, res, coeffs, shift)
+		equalI32(t, "lpcRestoreI32 in place", res, outRef)
 	})
 }
 

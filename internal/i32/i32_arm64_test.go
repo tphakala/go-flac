@@ -271,7 +271,6 @@ func TestNEONKernels_AllocFree(t *testing.T) {
 		{"fixedAbsSumsNEON", func() { fixedAbsSumsNEON(a, &fasSums) }},
 		{"riceSumsHighNEON", func() { riceSumsHighNEON(riceHi, a) }},
 		{"lpcResidualEncodeNEON", func() { lpcResidualEncodeNEON(dst, a, lpcAllocCoeffs, 12) }},
-		{"lpcRestoreNEON", func() { lpcRestoreNEON(dst, a, lpcAllocCoeffs, 12) }},
 	}
 	for _, c := range checks {
 		if got := testing.AllocsPerRun(100, c.fn); got != 0 {
@@ -308,35 +307,6 @@ func TestLPCResidualEncodeNEON_ParityWithGo(t *testing.T) {
 	}
 }
 
-func TestLPCRestoreNEON_ParityWithGo(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	for _, n := range paritySizes {
-		res := make([]int32, n)
-		fillLPCSamples(res)
-		for _, coeffs := range lpcCoeffSets() {
-			order := len(coeffs)
-			if order < minNEONRestoreOrder || order > maxLPCRestoreOrder || n-order < 1 {
-				continue
-			}
-			rc := reverseCoeffs(coeffs)
-			for _, shift := range lpcShifts {
-				gotNEON := make([]int32, n)
-				gotGo := make([]int32, n)
-				lpcRestoreNEON(gotNEON, res, rc, shift)
-				lpcRestoreGo(gotGo, res, coeffs, shift)
-				for i := range gotGo {
-					if gotNEON[i] != gotGo[i] {
-						t.Fatalf("n=%d order=%d shift=%d lpcRestoreNEON[%d] = %d, want %d (Go)",
-							n, order, shift, i, gotNEON[i], gotGo[i])
-					}
-				}
-			}
-		}
-	}
-}
-
 // TestLPCResidualEncodeNEON_NoOverwrite guards the scalar tail: an order-4
 // predictor over 23 outputs is 4 full 4-output blocks plus a 3-output tail.
 func TestLPCResidualEncodeNEON_NoOverwrite(t *testing.T) {
@@ -355,32 +325,6 @@ func TestLPCResidualEncodeNEON_NoOverwrite(t *testing.T) {
 	for i := n; i < len(res); i++ {
 		if res[i] != math.MaxInt32 {
 			t.Errorf("lpcResidualEncodeNEON wrote past end at res[%d] = %d", i, res[i])
-		}
-	}
-}
-
-// TestLPCRestoreNEON_NoOverwrite guards the output tail: an order-12 predictor
-// over 35 outputs exercises both the vector groups and the scalar tap remainder.
-func TestLPCRestoreNEON_NoOverwrite(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	const n = 35
-	coeffs := make([]int32, 12)
-	for j := range coeffs {
-		coeffs[j] = int32(1000 - 137*j)
-	}
-	res := make([]int32, n)
-	fillLPCSamples(res)
-	rc := reverseCoeffs(coeffs)
-	out := make([]int32, n+4)
-	for i := range out {
-		out[i] = math.MaxInt32 // sentinel
-	}
-	lpcRestoreNEON(out[:n], res, rc, 10)
-	for i := n; i < len(out); i++ {
-		if out[i] != math.MaxInt32 {
-			t.Errorf("lpcRestoreNEON wrote past end at out[%d] = %d", i, out[i])
 		}
 	}
 }
@@ -565,96 +509,11 @@ func TestRiceSumsHighNEON_NoOverwrite(t *testing.T) {
 	}
 }
 
-// BenchmarkLPCRestoreNEONOrder times the NEON recurrence kernel directly, so the
-// SIMD side of the scalar cutover stays measurable whatever LPCRestore routes.
-func BenchmarkLPCRestoreNEONOrder(b *testing.B) {
-	if !cpu.ARM64.NEON {
-		b.Skip("NEON not available")
-	}
-	src, dst := benchSrcDst()
-	for order := 2; order <= 12; order++ {
-		rc := reverseCoeffs(benchLPCCoeffs(order))
-		b.Run("o"+itoa(order), func(b *testing.B) {
-			b.SetBytes(benchN * 4 * 2)
-			for b.Loop() {
-				lpcRestoreNEON(dst, src, rc, 12)
-			}
-		})
-	}
-}
-
-// TestLPCRestoreNEON_LowOrderParity pins the NEON kernel at orders 2..7, which
-// include orders below minNEONRestoreOrder that are not covered by
-// TestLPCRestoreNEON_ParityWithGo, two-buffer and exact in-place.
-func TestLPCRestoreNEON_LowOrderParity(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	for order := 2; order <= 7; order++ {
-		for _, tc := range smallCasesByOrder()[order] {
-			n := len(tc.res)
-			if n-order < 1 {
-				continue
-			}
-			rc := reverseCoeffs(tc.coeffs)
-			want := make([]int32, n)
-			got := make([]int32, n)
-			inPlace := make([]int32, n)
-			shifts := smallShifts
-			if n > 64 {
-				shifts = largeShifts
-			}
-			for _, shift := range shifts {
-				if shift > maxLPCShift {
-					continue // LPCRestore clamps before dispatch; the kernel never sees these
-				}
-				lpcRestoreGo(want, tc.res, tc.coeffs, shift)
-				lpcRestoreNEON(got, tc.res, rc, shift)
-				sameI32(t, got, want, func() string { return "neon order=" + itoa(order) + " " + tc.name + " shift=" + itoa(int(shift)) })
-
-				copy(inPlace, tc.res)
-				lpcRestoreNEON(inPlace, inPlace, rc, shift)
-				sameI32(t, inPlace, want, func() string {
-					return "neon in-place order=" + itoa(order) + " " + tc.name + " shift=" + itoa(int(shift))
-				})
-			}
-		}
-	}
-}
-
-// TestFirstSIMDRestoreOrder_MatchesNEONDispatch checks FirstSIMDRestoreOrder
-// against the routing condition LPCRestore and lpcRestoreI32 apply, both with
-// the detected NEON flag and with it forced off.
-func TestFirstSIMDRestoreOrder_MatchesNEONDispatch(t *testing.T) {
-	check := func(t *testing.T) {
-		t.Helper()
-		first := FirstSIMDRestoreOrder()
-		for order := 1; order <= maxLPCRestoreOrder; order++ {
-			wantSIMD := order > maxScalarRestoreOrder && hasNEON &&
-				order >= minNEONRestoreOrder && order <= maxLPCRestoreOrder
-			if gotSIMD := first != 0 && order >= first; gotSIMD != wantSIMD {
-				t.Fatalf("order %d: SIMD=%v, router says %v (first=%d, hasNEON=%v)",
-					order, gotSIMD, wantSIMD, first, hasNEON)
-			}
-		}
-	}
-	t.Run("detected", check)
-	t.Run("neon off", func(t *testing.T) {
-		saved := hasNEON
-		hasNEON = false
-		t.Cleanup(func() { hasNEON = saved })
-		if got := FirstSIMDRestoreOrder(); got != 0 {
-			t.Fatalf("FirstSIMDRestoreOrder() = %d with NEON off, want 0", got)
-		}
-		check(t)
-	})
-}
-
 // wantMaxScalarRestoreOrderNarrow is the narrow scalar ceiling measured for this
 // architecture (see the table at maxScalarRestoreOrderNarrow). It is a literal
 // so that a retune has to change the test as well, which keeps
 // TestLPCRestoreNarrow_EdgeOfPredicate from comparing the constant with itself.
-const wantMaxScalarRestoreOrderNarrow = 12
+const wantMaxScalarRestoreOrderNarrow = 5
 
 func TestMaxScalarRestoreOrderNarrow_IsTheMeasuredCeiling(t *testing.T) {
 	if maxScalarRestoreOrderNarrow != wantMaxScalarRestoreOrderNarrow {
