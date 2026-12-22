@@ -181,8 +181,9 @@ func checkRiceLimit[T Sample](t *testing.T, s limitSymbol, pad int) {
 // TestDecodeResidualRiceLimit pins the largest folded Rice value DecodeResidual
 // accepts, u = 2^32-1 (residual -2^31), and the smallest it rejects, u = 2^32,
 // for both sample widths and for both parameter methods. Each row also runs with 16
-// bytes after the marker: without them no row has the 8 buffered bytes that the bulk
-// loop of bitio.ReadRice needs, so only its general path would run.
+// bytes after the marker: without them the k30 rows go through the general path of
+// bitio.ReadRice only, because its bulk loop stops with fewer than 8 bytes left to
+// load.
 func TestDecodeResidualRiceLimit(t *testing.T) {
 	rows := []limitSymbol{
 		{name: "k30 largest positive", fiveBit: true, k: 30, q: 3, r: 1<<30 - 2, want: 1<<31 - 1},
