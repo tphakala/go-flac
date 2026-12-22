@@ -3,6 +3,7 @@ package pcm
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,6 +90,42 @@ func TestSeekParityWithAndWithoutTable(t *testing.T) {
 		if readChan0(t, dt, ch, bps) != rampValue(tg, bps) || readChan0(t, dn, ch, bps) != rampValue(tg, bps) {
 			t.Fatalf("target %d: landed sample mismatch", tg)
 		}
+	}
+}
+
+// TestSeekWrongSeekTable pins that a SEEKTABLE point which sends the search past the
+// target costs a second search, not the answer. The point claims to cover sample 0, so
+// it narrows every target; the rows differ in what the narrowed search runs into.
+func TestSeekWrongSeekTable(t *testing.T) {
+	const samples, frameBytes = 12000, 4          // frames start at 0, 4096 and 8192
+	known := encodeNoise(t, 2, 16, samples, true) // same frame offsets as unknown
+	unknown := encodeNoise(t, 2, 16, samples, false)
+	_, pcm := decodeAll(t, bytes.NewReader(known))
+	for _, c := range []struct {
+		name         string
+		stream       []byte
+		frame        int // the point's offset is the start of this frame; 3 is the end of the audio
+		target, want int64
+	}{
+		{"no frame", known, 3, 100, 100},
+		{"frame after the target", known, 2, 100, 100},
+		{"cut frame", known[:len(known)-10], 2, 100, 100},
+		{"no frame, unknown length", unknown, 3, samples + 5000, samples},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dec := mustDecoder(t, bytes.NewReader(c.stream), SkipMD5Verification())
+			off := int64(len(truncateAtFrameBoundary(t, known, c.frame))) - dec.audioStart
+			dec.seekPoints = []meta.SeekPoint{{SampleNumber: 0, ByteOffset: uint64(off)}}
+			landed, err := dec.SeekToSample(c.target)
+			if err != nil || landed != c.want {
+				t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", c.target, landed, err, c.want)
+			}
+			got := make([]byte, frameBytes)
+			n, _ := io.ReadFull(dec, got)
+			if want := pcm[c.want*frameBytes:]; !bytes.Equal(got[:n], want[:min(len(want), frameBytes)]) {
+				t.Fatalf("read %x after the seek, want the sample at %d", got[:n], c.want)
+			}
+		})
 	}
 }
 

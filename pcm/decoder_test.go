@@ -246,12 +246,12 @@ func zeroStreamInfoMD5(data []byte) {
 // truncateAtFrameBoundary returns data up to the start of the nth audio frame by
 // decoding n frames and recording the byte offset. It reuses frame.FindNextFrame to
 // locate frame starts after the metadata section.
-func truncateAtFrameBoundary(t *testing.T, data []byte, n int) []byte {
-	t.Helper()
+func truncateAtFrameBoundary(tb testing.TB, data []byte, n int) []byte {
+	tb.Helper()
 	br := bitio.NewReader(bytes.NewReader(data))
 	sm, err := meta.ReadMetadata(br)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	audio := int(br.BytesRead())
 	off := audio
@@ -260,7 +260,7 @@ func truncateAtFrameBoundary(t *testing.T, data []byte, n int) []byte {
 	for i := range n {
 		s, consumed, res := frame.FindNextFrame(&r, data[off:], sm.Info, &fr)
 		if res != frame.FrameFound {
-			t.Fatalf("frame %d not found: %v", i, res)
+			tb.Fatalf("frame %d not found: %v", i, res)
 		}
 		off += s + consumed
 	}

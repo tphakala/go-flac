@@ -469,9 +469,9 @@ func TestDecoderResetSeekRestoreFailurePoison(t *testing.T) {
 	}
 }
 
-func mustDecoder(t *testing.T, r io.Reader) *Decoder {
+func mustDecoder(t *testing.T, r io.Reader, opts ...DecoderOption) *Decoder {
 	t.Helper()
-	d, err := NewDecoder(r)
+	d, err := NewDecoder(r, opts...)
 	if err != nil {
 		t.Fatalf("NewDecoder: %v", err)
 	}
