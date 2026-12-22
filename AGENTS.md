@@ -25,6 +25,7 @@ Packages:
 | `internal/rice` | Partitioned Rice residual coding and the parameter search |
 | `internal/meta` | Metadata blocks: STREAMINFO, VORBIS_COMMENT, SEEKTABLE, PICTURE, CUESHEET, PADDING, APPLICATION |
 | `cmd/wav2flac` | Runnable demo and the go-flac side of the benchmark harness |
+| `tools/quality` | Encoder output baseline and its test, and the compression and speed report |
 | `rules` | gocritic ruleguard matchers (build tag `ruleguard`, lint-only) |
 
 Non-goals: float or IEEE-float input (the encoder takes integer PCM). Mid-stream resync from a non-`fLaC` start position is documented as future work.
@@ -39,7 +40,7 @@ A change that violates one of these is wrong even if tests pass.
 
 1. **No cgo, ever.** Everything builds with `CGO_ENABLED=0`. The only module dependencies are `github.com/tphakala/simd` (CPU feature detection, LPC autocorrelation, CRC-16) and its transitive `golang.org/x/sys`. `go-ruleguard/dsl` is lint-only, behind a build tag. Do not add a dependency to the shipped code.
 2. **SIMD is an optimisation, never a behaviour.** Every kernel in `internal/i32` has a pure-Go fallback and the two are bit-identical. A new or changed kernel needs a parity test against the scalar path, and a fuzz target where the input space is large. Output must not depend on which CPU the code ran on.
-3. **Encoded output is pinned.** Output for 4 to 24 bits per sample (the int32 path) is byte-identical release to release; the golden hashes in `pcm/golden_baseline_test.go` and `pcm/testdata/m5_golden.json` guard it. A change that moves emitted bytes needs a stated reason and a reviewed golden update, never a silent regeneration. Depths 25 to 32 run a separate int64 path in both encoder and decoder.
+3. **Encoded output is pinned.** Output is byte-identical release to release at every depth. `TestBaseline` in `tools/quality` compares the size and SHA-256 of a synthetic corpus at every level with `testdata/baseline.json`. It pins the encoder decisions the corpus reaches, not every possible input, so a new decision path needs a signal that takes it. A change that moves emitted bytes needs a stated reason and a reviewed refresh (`task quality:gate:update`), never a silent one: "size changed" is what to weigh, "bytes changed, size equal" means a change that was probably not meant. Depths 25 to 32 run a separate int64 path in both encoder and decoder.
 4. **Clean room.** The codec is original work (see `THIRD_PARTY.md`). mewkiz/flac and mycophonic/flac were algorithm references only; do not copy their code, and never import them from shipped code. The int32 kernels are the one vendored block, and they come from the author's own MIT-licensed `tphakala/simd`.
 5. **Decoding untrusted bytes is total and bounded.** A malformed stream returns a wrapped sentinel error, never a panic or an index error. A count or length read from the stream is checked against what is actually present before it drives a `make`, a loop or an offset. The one-shot `DecodeInterleaved` stops at `DefaultMaxDecodedBytes` (1 GiB) and returns `ErrDecodeLimit`, because a constant subframe lets a tiny file decode to gigabytes; its pre-size is bounded against the declared length. A caller that wants unbounded or unknown length streams with `NewDecoder`.
 6. **Typed errors with `%w`.** Map conditions to the sentinels in `flac.go` so callers can use `errors.Is`:
@@ -53,7 +54,7 @@ A change that violates one of these is wrong even if tests pass.
    - `ErrStreamInfoMismatch`: a CRC-valid frame whose header declares a sample rate, channel count or bit depth other than STREAMINFO. `Decoder` rejects it on every path (Read, WriteTo, the one-shots and the SeekToSample landing frame) and it is sticky like a CRC failure; the seek search does not skip it. `FrameDecoder` rejects it per frame. Corruption or a mid-stream format change, not a limit.
    - `pcm.ErrDecodeLimit`: a resource limit, not a verdict on the stream. Keep it distinct from the corruption errors.
    - `EncodeInterleavedContext` has no sentinel of its own: a canceled call returns an error wrapping `ctx.Err()` and may leave a partial stream on the sink.
-7. **Correct on 32-bit.** `int` is 32 bits on 386 and arm. Sizes, sample counts and Rice cost accumulators use explicit 64-bit types where they can exceed 2^31. CI runs the Rice package as a 386 binary and the golden generator uses `uint32` arithmetic so hashes hold on every word size. 32-bit ARM has its own LPC restore order cutover (`restore_order_arm.go`); keep it consistent with the routing boundary the tests derive.
+7. **Correct on 32-bit.** `int` is 32 bits on 386 and arm. Sizes, sample counts and Rice cost accumulators use explicit 64-bit types where they can exceed 2^31. CI runs the Rice package as a 386 binary and the baseline signals use integer arithmetic only, so sizes and hashes hold on every platform. 32-bit ARM has its own LPC restore order cutover (`restore_order_arm.go`); keep it consistent with the routing boundary the tests derive.
 8. **MD5 semantics.** The encoder hashes the input and writes the digest into STREAMINFO on `Close` when the sink is an `io.WriteSeeker`. A non-seekable sink, or `Config.SkipMD5`, leaves the all-zero "unknown" MD5, which is spec-legal. The decoder verifies MD5 unless `SkipMD5Verification` is passed, and verifies on the native samples even under `WithConvertTo`. A seek disables the end-of-stream MD5 and sample-count checks; a frame cut short still reports `ErrTruncatedStream` from `Read`; the `SeekToSample` godoc says when a seek reports it too. These options apply to one `NewDecoder` or `Reset` call and are not remembered across `Reset`.
 9. **Native output width, explicit conversion.** The decoder emits samples right-aligned at the stream's own depth in `ceil(bits/8)` bytes. Only `WithConvertTo` changes that, by shifting (exact when widening, arithmetic-shift truncation when narrowing, no rounding or dither). `Info()` always describes the stream; `OutputBitDepth()` describes what `Read` yields.
 10. **Interop is the oracle.** The decoder must pass the IETF FLAC test corpus (every `subset` file's decoded-audio MD5 matches its STREAMINFO signature) and match libFLAC `flac -d` byte for byte; encoder output must decode with libFLAC. The encoder ratio matches libFLAC's at the same level.
@@ -85,6 +86,7 @@ internal/bitio/       reader.go (64-bit bulk refill, no per-byte interface dispa
 internal/crc/         CRC-8, CRC-16
 cmd/wav2flac/         WAV to FLAC demo
 scripts/              bench-encoders.sh (go-flac vs libFLAC, SoX, ffmpeg)
+tools/quality/        output baseline (signal.go, testdata/baseline.json), TestBaseline, report command
 testdata/             small/ (committed fixtures), flac-test-files/ (IETF corpus, git submodule)
 ```
 
@@ -96,12 +98,12 @@ Tests run without audio hardware. The corpus and libFLAC checks skip when their 
 
 - **Regression tests.** New behaviour gets a test. A bug fix gets a regression test that fails before the fix. A test must be able to fail: break the line it pins and confirm it fails, and avoid fixtures where every path gives the same result.
 - **IETF corpus and libFLAC.** `pcm/validate_test.go` (`TestCrossValidateLibFLAC`, `task validate`) decodes every `subset` file from the `testdata/flac-test-files` submodule and compares with `flac -d`. It needs the `flac` binary and `git submodule update --init`; it skips without either, CI installs both.
-- **Golden output.** `pcm/golden_baseline_test.go` and `golden_m5_test.go` pin SHA-256 hashes of deterministic encodes across rates, channel counts, depths and levels. Regenerate only for an intended output change and explain the diff.
+- **Output baseline.** `TestBaseline` (`tools/quality`) encodes every corpus signal at every level, checks the round trip, and compares size and SHA-256 with `tools/quality/testdata/baseline.json`. Signals use integer arithmetic only and are pure functions of frame and channel, so adding or removing one leaves the other entries alone. A signal change goes in its own commit, apart from an encoder change.
 - **Fuzzing.** `FuzzDecode` (`internal/frame`), `FuzzReadMetadata` (`internal/meta`), `FuzzReadBits` and `FuzzReaderOracle` (`internal/bitio`), `FuzzSeek`, `FuzzEncodeRoundTrip` and `FuzzDecodeConvert` (`pcm`), and the `FuzzI32*` kernels against their scalar references. A `-fuzz` pattern that matches nothing passes without running, so run a new target in the package that defines it. CI runs a short smoke of the primary targets; a crasher a run finds is committed under `testdata/fuzz` as a regression seed. New parsing paths get a fuzz target or a seed.
-- **Scalar-fallback parity.** CI reruns `internal/i32`, `internal/lpc`, `internal/frame` and `pcm` with `GODEBUG=cpu.avx2=off`, because GitHub amd64 runners have AVX2 and would otherwise never exercise the pure-Go path.
+- **Scalar-fallback parity.** CI reruns `internal/i32`, `internal/lpc`, `internal/frame`, `pcm` and `tools/quality` with `GODEBUG=cpu.avx2=off`, because GitHub amd64 runners have AVX2 and would otherwise never exercise the pure-Go path.
 - **Allocation tests.** Per-frame decode and the encoder workspace are guarded by allocation tests (`decode_alloc_test.go`, `frameio_alloc_test.go` for `FrameDecoder`, `workspace_alloc_test.go`); a change on those paths keeps them green.
 - **Architectures.** `go vet` runs for amd64, arm64, arm (GOARM=7) and 386; `internal/rice` runs as a 386 binary. Real arm64 hardware is the reference for NEON and Cortex-A76 numbers; do not use QEMU user-mode for arm64 benchmarks or SIMD validation.
-- **Benchmarks.** `task bench`, and `scripts/bench-encoders.sh` for the cross-encoder comparison. Timings are machine-dependent; compare before and after on the same host.
+- **Benchmarks.** `task bench`, and `scripts/bench-encoders.sh` for the cross-encoder comparison per process (wall time, CPU seconds, peak RSS). `task quality` reports size against the baseline per signal and level, and speed next to `flac` and `ffmpeg`. Timings are machine-dependent; compare before and after on the same host.
 
 ## Commands
 
@@ -115,6 +117,9 @@ task vet             # go vet for amd64, arm64, arm (GOARM=7) and 386
 task lint            # golangci-lint run ./...
 task validate        # libFLAC cross-validation (needs the flac binary and the submodule)
 task bench           # all benchmarks with allocation counts
+task quality         # size against the baseline, speed next to flac and ffmpeg
+task quality:gate    # check encoder output against the baseline
+task quality:gate:update  # rewrite the baseline (deliberate, reviewed)
 task tidy            # go mod tidy and verify
 task hooks:install   # point git at .githooks
 task check           # build, vet, lint, race tests
@@ -140,7 +145,7 @@ For CodeRabbit, Copilot and human reviewers. Rate findings on what a caller of t
 
 Flag these, they are real defects here:
 
-- Any break of the design rules above: cgo, a new shipped dependency, a SIMD kernel that differs from its scalar twin, a change to emitted bytes without a reviewed golden update.
+- Any break of the design rules above: cgo, a new shipped dependency, a SIMD kernel that differs from its scalar twin, a change to emitted bytes without a reviewed baseline refresh.
 - A panic, index error, or unbounded allocation reachable from stream bytes, in the decoder, `internal/meta`, `internal/frame` or `internal/bitio`.
 - A count or length from the stream trusted before it is checked against the bytes present, or an overflow on 32-bit (`int` arithmetic on a sample count, byte offset or cost accumulator).
 - A corrupt stream reported as `ErrDecodeLimit` or `ErrUnsupported`, or a limit reported as corruption; a returned error that does not wrap a sentinel where one applies.

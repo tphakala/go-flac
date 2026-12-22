@@ -44,3 +44,19 @@ func (s *seekBuffer) Seek(off int64, whence int) (int64, error) {
 }
 
 func (s *seekBuffer) Bytes() []byte { return s.data }
+
+// packLE packs interleaved int32 PCM into little-endian two's-complement bytes.
+// It is the exact inverse of the encoder's deinterleave step: bytesPS bytes per
+// sample, low bytes first.
+func packLE(pcm []int32, bps int) []byte {
+	bytesPS := (bps + 7) / 8
+	out := make([]byte, len(pcm)*bytesPS)
+	for i, s := range pcm {
+		u := uint32(s)
+		base := i * bytesPS
+		for b := range bytesPS {
+			out[base+b] = byte(u >> (8 * b))
+		}
+	}
+	return out
+}
