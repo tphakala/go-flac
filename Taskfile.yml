@@ -40,6 +40,21 @@ tasks:
     cmds:
       - go test ./pcm/ -run TestCrossValidateLibFLAC -v
 
+  quality:
+    desc: Report compression against the baseline, and speed next to flac and ffmpeg when installed (after --, pass .flac recordings or -json FILE)
+    cmds:
+      - go run ./tools/quality {{.CLI_ARGS}}
+
+  quality:gate:
+    desc: Check the encoder output against the committed baseline (also part of every go test ./...)
+    cmds:
+      - go test ./tools/quality -run TestBaseline -count=1
+
+  quality:gate:update:
+    desc: Rewrite the encoder output baseline (a deliberate, reviewed action; explain the diff)
+    cmds:
+      - QUALITY_RECORD=1 go test ./tools/quality -run TestBaseline -count=1 -v
+
   vet:
     desc: Run go vet for amd64, arm64, 32-bit arm and 386
     # GOOS=linux matches the vet job in CI and keeps the task independent of the

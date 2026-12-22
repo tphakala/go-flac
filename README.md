@@ -88,8 +88,8 @@ source:
 | 32-bit | bit-exact, ratio 0.51         | not bit-exact, 0.48     |
 
 Lossless everywhere, faster, and correct at 32-bit where ffmpeg is not. This is
-a small directional sample and timings are machine-dependent; a corpus-based
-regression gate is planned (#45).
+a small directional sample and timings are machine-dependent; CI pins the
+encoded size and bytes of a synthetic corpus at every level.
 
 ## Usage
 
@@ -236,6 +236,10 @@ scripts/bench-encoders.sh my.wav   # your own WAV
 
 It requires GNU `time`; `flac`, `sox`, and `ffmpeg` are each optional and skipped
 if absent.
+
+`go run ./tools/quality` adds the encoded size of each test signal and level
+against the committed baseline, and the speed next to `flac` and `ffmpeg`. Pass
+`.flac` recordings to run the speed comparison on your own audio.
 
 Results on the default input (deterministic 30-minute mono 48 kHz/16-bit mix,
 level 5, single-threaded); throughput is input MB/s, ratio is encoded size over

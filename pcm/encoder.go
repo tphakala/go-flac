@@ -508,7 +508,7 @@ func (e *Encoder) emitBlock(chunk []byte, n int, final bool) error {
 	// durably written and a caller that retries the same input cannot double-hash
 	// it. deinterleaveSamples and EncodeFrame read chunk but never modify it, so
 	// deferring the hash is byte-identical to the previous order on the success
-	// path (verified by the byte-identical golden test). Hashing is skipped when the
+	// path (verified by TestEncoderMD5MatchesInputPCM). Hashing is skipped when the
 	// MD5 was supplied up front (the one-shot EncodeInterleaved path, where it would
 	// only recompute the same digest) or when the caller opted out via Config.SkipMD5
 	// (where si.MD5 stays the all-zero "unknown" sentinel).

@@ -347,8 +347,8 @@ func CostResidual64(res []int64, blockSize, predOrder, maxPartOrder int, sc *Scr
 // the param-field width, and the total payload bits. Per-partition sums are
 // computed once at the finest feasible order and merged upward, instead of
 // rescanning the residuals once per partition order; this is a decision-for-
-// decision reformulation of the older per-order rescan search, which the pcm
-// byte-identical golden test guards against any drift.
+// decision reformulation of the older per-order rescan search, which the output
+// baseline in tools/quality pins for its signals.
 //
 //nolint:dupl // intentional: typed parallel of PlanResidualInt64
 func PlanResidualInt32(res []int32, blockSize, predOrder, maxPartOrder int, sc *Scratch) (bestPO int, plans []PartPlan, paramBits, totalBits int) {

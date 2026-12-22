@@ -60,7 +60,7 @@ jobs:
         # fallback-only host cannot pass while the kernels go untested.
         env:
           GODEBUG: cpu.avx2=off
-        run: go test -timeout 20m ./internal/i32/... ./internal/lpc/... ./internal/frame/... ./pcm/...
+        run: go test -timeout 20m ./internal/i32/... ./internal/lpc/... ./internal/frame/... ./pcm/... ./tools/quality/...
 
       - name: Rice 32-bit overflow guard (Linux)
         if: runner.os == 'Linux'
@@ -93,6 +93,13 @@ jobs:
         with:
           files: coverage.out
           fail_ci_if_error: false
+
+      - name: Compression and speed report (Linux)
+        # Not a gate: TestBaseline is. This also runs after a failed test, to show
+        # which corpus signals changed in size or bytes, up to the first that fails its
+        # round trip.
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: go run ./tools/quality >> "$GITHUB_STEP_SUMMARY"
 
   lint:
     name: Lint

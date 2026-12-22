@@ -114,25 +114,6 @@ func TestEncodeRoundTripSeekable(t *testing.T) {
 	}
 }
 
-func TestEncodeAllLevelsRoundTrip(t *testing.T) {
-	for level := 0; level <= 8; level++ {
-		cfg := Config{SampleRate: 44100, BitDepth: 16, Channels: 2, CompressionLevel: level}
-		pcmBytes := genPCM(cfg, 5000)
-		path := encodeToFile(t, cfg, pcmBytes)
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, got := decodeAll(t, f)
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, pcmBytes) {
-			t.Fatalf("level %d: round trip mismatch", level)
-		}
-	}
-}
-
 func TestEncodeNonSeekableUnknownSentinels(t *testing.T) {
 	cfg := Config{SampleRate: 44100, BitDepth: 16, Channels: 2, CompressionLevel: 5}
 	pcmBytes := genPCM(cfg, 4096+10)
