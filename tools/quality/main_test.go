@@ -8,7 +8,7 @@ import (
 )
 
 // TestReportKeepsTablesOnError checks that a failure after the corpus table does not
-// discard that table, which is what a CI run needs after a failed test.
+// discard that table.
 func TestReportKeepsTablesOnError(t *testing.T) {
 	var out strings.Builder
 	if err := run(&out, "", []string{filepath.Join(t.TempDir(), "missing.flac")}); err == nil {
