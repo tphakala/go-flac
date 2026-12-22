@@ -2,9 +2,15 @@ package pcm
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
+	"errors"
+	"io"
 	"sync"
 	"testing"
+	"time"
+
+	flac "github.com/tphakala/go-flac"
 )
 
 // TestEncodeInterleavedRoundTripSeekable encodes a complete in-memory PCM buffer
@@ -255,6 +261,232 @@ func TestEncodeInterleavedConcurrent(t *testing.T) {
 		}
 		if _, got := decodeAll(t, bytes.NewReader(results[i])); !bytes.Equal(got, pcmBytes) {
 			t.Fatalf("goroutine %d: round trip mismatch", i)
+		}
+	}
+}
+
+// countingCtx is a deterministic context whose Err reports context.Canceled from its
+// k-th call on (0-based) and counts every call, so a test can cancel the one-shot at
+// an exact check.
+type countingCtx struct {
+	context.Context
+	k, calls int
+}
+
+func (c *countingCtx) Err() error {
+	c.calls++
+	if c.calls > c.k {
+		return context.Canceled
+	}
+	return nil
+}
+
+// streamSink is a seekBuffer that also records the stream as it was before the first
+// Seek (Close's patching starts with one) and its length after each Write.
+type streamSink struct {
+	seekBuffer
+	streamed []byte
+	ends     []int
+	seeks    int
+}
+
+func (s *streamSink) Write(p []byte) (int, error) {
+	if s.seeks == 0 {
+		s.streamed = append(s.streamed, p...)
+		s.ends = append(s.ends, len(s.streamed))
+	}
+	return s.seekBuffer.Write(p)
+}
+
+func (s *streamSink) Seek(off int64, whence int) (int64, error) {
+	s.seeks++
+	return s.seekBuffer.Seek(off, whence)
+}
+
+// TestEncodeInterleavedContextCancel cancels the one-shot at every check in turn.
+// frames lists, for a cancel at check k, how many frames the sink holds after it
+// (none: not even the header), so its length pins the number of checks: a cancel past
+// the last one is not reported. All calls share one Encoder, as the pool would, and are
+// compared with a fresh one, so each call also checks the reuse after the cancel before
+// it.
+func TestEncodeInterleavedContextCancel(t *testing.T) {
+	const none = -1
+	const block = encoderBlockSize
+	tests := []struct {
+		name     string
+		samples  int
+		skipMD5  bool
+		seekable bool
+		frames   []int
+	}{
+		// Three blocks to hash, the header, three to encode, Close.
+		{"short final block, plain", 2*block + 100, false, false, []int{none, none, none, none, 0, 1, 2, 2}},
+		{"short final block, seekable", 2*block + 100, false, true, []int{none, none, none, none, 0, 1, 2, 2}},
+		// Nothing is left for Close on a plain writer, so there is no check before it.
+		{"whole blocks, plain", 2 * block, false, false, []int{none, none, none, 0, 1}},
+		{"whole blocks, seekable", 2 * block, false, true, []int{none, none, none, 0, 1, 2}},
+		{"empty, plain", 0, false, false, []int{none}},
+		{"empty, seekable", 0, false, true, []int{none, 0}},
+		{"SkipMD5", 2*block + 100, true, false, []int{none, 0, 1, 2, 2}},
+	}
+	enc := new(Encoder)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{
+				SampleRate: 44100, BitDepth: 16, Channels: 2, CompressionLevel: 5, SkipMD5: tc.skipMD5,
+				Tags: []flac.Tag{{Name: tagTitle, Value: "clip"}}, Vendor: "caller",
+			}
+			pcmBytes := genPCM(cfg, tc.samples)
+			encode := func(ctx context.Context, enc *Encoder) (*streamSink, error) {
+				t.Helper()
+				sink := &streamSink{}
+				var w io.Writer = sink
+				if !tc.seekable {
+					w = struct{ io.Writer }{sink}
+				}
+				err := encodeInterleaved(ctx, enc, w, cfg, pcmBytes)
+				// The one-shot hands enc back to the pool, where these would stay
+				// reachable. The check is on enc because sync.Pool may drop it.
+				if enc.w != nil || enc.ws != nil || enc.cfg.Tags != nil || enc.cfg.Vendor != "" {
+					t.Fatal("Encoder still references the caller's sink, tags or vendor after return")
+				}
+				return sink, err
+			}
+			full, err := encode(t.Context(), new(Encoder))
+			if err != nil {
+				t.Fatalf("complete encode: %v", err)
+			}
+			total := (tc.samples + block - 1) / block
+			header := len(full.ends) - 1 - total // index in ends of the last header write
+
+			for k, frames := range tc.frames {
+				ctx := &countingCtx{Context: t.Context(), k: k}
+				sink, err := encode(ctx, enc)
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("check %d: err = %v, want it to wrap context.Canceled", k, err)
+				}
+				if ctx.calls != k+1 {
+					t.Errorf("check %d: ctx.Err called %d times, want %d (stop at the first failing check)", k, ctx.calls, k+1)
+				}
+				var want []byte
+				if frames != none {
+					want = full.streamed[:full.ends[header+frames]]
+				}
+				if !bytes.Equal(sink.Bytes(), want) {
+					t.Errorf("check %d: sink holds %d bytes, want the first %d of the stream", k, len(sink.Bytes()), len(want))
+				}
+				if sink.seeks != 0 {
+					t.Errorf("check %d: %d seeks after a cancel, want 0", k, sink.seeks)
+				}
+				if _, _, err := DecodeInterleaved(bytes.NewReader(sink.Bytes())); err == nil && frames < total {
+					t.Errorf("check %d: a stream missing frames decoded without an error", k)
+				}
+			}
+
+			sink, err := encode(&countingCtx{Context: t.Context(), k: len(tc.frames)}, enc)
+			if err != nil {
+				t.Fatalf("cancel past the last check: err = %v, want nil", err)
+			}
+			if !bytes.Equal(sink.Bytes(), full.Bytes()) {
+				t.Error("cancel past the last check: the stream is not complete")
+			}
+		})
+	}
+}
+
+// TestEncodeInterleavedContextCancelShapeChange cancels a call of another shape between
+// two encodes of the same one. prepare decides buffer reuse from the shape it recorded
+// last, so a canceled call must leave that record matching the buffers it resized: a
+// stale LPC order costs compression without breaking the round trip, hence the
+// comparison with a fresh encoder's bytes.
+func TestEncodeInterleavedContextCancelShapeChange(t *testing.T) {
+	cfg := Config{SampleRate: 44100, BitDepth: 16, Channels: 2, CompressionLevel: 8}
+	mono, lowerOrder := cfg, cfg
+	mono.Channels = 1
+	lowerOrder.CompressionLevel = 5
+	pcmBytes := genPCM(cfg, encoderBlockSize+100)
+	encode := func(enc *Encoder) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := encodeInterleaved(t.Context(), enc, &buf, cfg, pcmBytes); err != nil {
+			t.Fatalf("encodeInterleaved: %v", err)
+		}
+		return buf.Bytes()
+	}
+	want := encode(new(Encoder))
+
+	enc := new(Encoder)
+	encode(enc)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, other := range []Config{mono, lowerOrder} {
+		if err := encodeInterleaved(canceled, enc, io.Discard, other, pcmBytes); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled call: err = %v, want it to wrap context.Canceled", err)
+		}
+		if !bytes.Equal(encode(enc), want) {
+			t.Errorf("after a canceled call with %d channels at level %d: output differs from a fresh encoder's", other.Channels, other.CompressionLevel)
+		}
+	}
+}
+
+// TestEncodeInterleavedContextDone covers the exported function with a context that is
+// already done: it must pass the caller's context on, wrap the cause and leave the
+// sink untouched.
+func TestEncodeInterleavedContextDone(t *testing.T) {
+	cfg := Config{SampleRate: 44100, BitDepth: 16, Channels: 2}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer cancelExpired()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{"canceled", canceled, context.Canceled},
+		{"deadline exceeded", expired, context.DeadlineExceeded},
+	} {
+		var buf bytes.Buffer
+		if err := EncodeInterleavedContext(tc.ctx, &buf, cfg, genPCM(cfg, 100)); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want it to wrap %v", tc.name, err, tc.want)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("%s: wrote %d bytes, want 0", tc.name, buf.Len())
+		}
+	}
+}
+
+// TestEncodeInterleavedContextValidation checks that invalid arguments are reported
+// even when the context is already done, before anything reaches the sink.
+func TestEncodeInterleavedContextValidation(t *testing.T) {
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	good := Config{SampleRate: 44100, BitDepth: 16, Channels: 2}
+	badTag := good
+	badTag.Tags = []flac.Tag{{Name: "A=B", Value: "x"}}
+	seekTable := good
+	seekTable.SeekTableInterval = 4096
+	var buf bytes.Buffer // not an io.WriteSeeker, which SeekTableInterval requires
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		w    io.Writer
+		cfg  Config
+		pcm  []byte
+	}{
+		{"nil writer", done, nil, good, make([]byte, 8)},
+		{"bad config", done, &buf, Config{}, make([]byte, 8)},
+		{"partial sample", done, &buf, good, make([]byte, 7)},
+		{"bad tag", done, &buf, badTag, make([]byte, 8)},
+		{"seek table on a plain writer", done, &buf, seekTable, make([]byte, 8)},
+		{"nil context", nil, &buf, good, make([]byte, 8)},
+	} {
+		err := EncodeInterleavedContext(tc.ctx, tc.w, tc.cfg, tc.pcm)
+		if err == nil || errors.Is(err, context.Canceled) {
+			t.Errorf("%s: err = %v, want the argument error", tc.name, err)
+		}
+		if buf.Len() != 0 {
+			t.Fatalf("%s: wrote %d bytes, want 0", tc.name, buf.Len())
 		}
 	}
 }

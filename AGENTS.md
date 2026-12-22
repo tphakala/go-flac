@@ -16,7 +16,7 @@ Packages:
 | Package | Role |
 |---|---|
 | `flac` (root) | Shared types only: `Version`, the sentinel errors, `StreamInfo`, `Tag` |
-| `pcm` | The public streaming API: `Decoder`, `Encoder`, `FrameEncoder`, `FrameDecoder`, `Config`, one-shot `EncodeInterleaved` and `DecodeInterleaved[Limit]` |
+| `pcm` | The public streaming API: `Decoder`, `Encoder`, `FrameEncoder`, `FrameDecoder`, `Config`, one-shot `EncodeInterleaved[Context]` and `DecodeInterleaved[Limit]` |
 | `internal/bitio` | MSB-first bit reader and writer in FLAC bit order |
 | `internal/crc` | CRC-8 (frame header), CRC-16 (frame) |
 | `internal/frame` | Frame and subframe coding (constant, verbatim, fixed, LPC), stereo decorrelation, frame-sync resync |
@@ -52,6 +52,7 @@ A change that violates one of these is wrong even if tests pass.
    - `ErrSeekUnsupported` (source is not an `io.Seeker`), `ErrInvalidSeek` (negative index), `ErrEncoderClosed` (write after `Close`).
    - `ErrStreamInfoMismatch`: a CRC-valid frame whose header declares a sample rate, channel count or bit depth other than STREAMINFO. `Decoder` rejects it on every path (Read, WriteTo, the one-shots and the SeekToSample landing frame) and it is sticky like a CRC failure; the seek search does not skip it. `FrameDecoder` rejects it per frame. Corruption or a mid-stream format change, not a limit.
    - `pcm.ErrDecodeLimit`: a resource limit, not a verdict on the stream. Keep it distinct from the corruption errors.
+   - `EncodeInterleavedContext` has no sentinel of its own: a canceled call returns an error wrapping `ctx.Err()` and may leave a partial stream on the sink.
 7. **Correct on 32-bit.** `int` is 32 bits on 386 and arm. Sizes, sample counts and Rice cost accumulators use explicit 64-bit types where they can exceed 2^31. CI runs the Rice package as a 386 binary and the golden generator uses `uint32` arithmetic so hashes hold on every word size. 32-bit ARM has its own LPC restore order cutover (`restore_order_arm.go`); keep it consistent with the routing boundary the tests derive.
 8. **MD5 semantics.** The encoder hashes the input and writes the digest into STREAMINFO on `Close` when the sink is an `io.WriteSeeker`. A non-seekable sink, or `Config.SkipMD5`, leaves the all-zero "unknown" MD5, which is spec-legal. The decoder verifies MD5 unless `SkipMD5Verification` is passed, and verifies on the native samples even under `WithConvertTo`. A seek disables the end-of-stream MD5 and sample-count checks; a frame cut short still reports `ErrTruncatedStream` from `Read`; the `SeekToSample` godoc says when a seek reports it too. These options apply to one `NewDecoder` or `Reset` call and are not remembered across `Reset`.
 9. **Native output width, explicit conversion.** The decoder emits samples right-aligned at the stream's own depth in `ceil(bits/8)` bytes. Only `WithConvertTo` changes that, by shifting (exact when widening, arithmetic-shift truncation when narrowing, no rounding or dither). `Info()` always describes the stream; `OutputBitDepth()` describes what `Read` yields.
@@ -66,7 +67,7 @@ doc.go                Package godoc (root package is shared types only)
 
 pcm/pcm.go            Config (the encoder's single configuration struct)
 pcm/encoder.go        Encoder (io.WriteCloser), NewEncoder, Reset, MaxSampleRate, compression levels 0-8
-pcm/encode_oneshot.go EncodeInterleaved over a pooled encoder
+pcm/encode_oneshot.go EncodeInterleaved[Context] over a pooled encoder
 pcm/frameio.go        FrameEncoder and FrameDecoder: frame-at-a-time encode and decode for callers that mux
                       FLAC frames into another container (MP4 fLaC, Matroska)
 pcm/decoder.go        Decoder (io.Reader, io.WriterTo), options, Reset, SeekToSample, SEEKTABLE-narrowed seek

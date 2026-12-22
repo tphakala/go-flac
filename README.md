@@ -200,6 +200,11 @@ enc, err := pcm.NewEncoder(w, pcm.Config{SampleRate: 44100, BitDepth: 16, Channe
 // Close to flush the final frame and finalize STREAMINFO. Pass an io.WriteSeeker
 // so STREAMINFO totals and MD5 can be written back after encoding.
 // pcm.MaxSampleRate (655350 Hz) is the highest sample rate the encoder accepts.
+
+// One-shot: encode a complete PCM buffer in one call. The Context form can be
+// canceled; a canceled call can leave a partial stream on w, which should be discarded.
+err = pcm.EncodeInterleaved(w, cfg, pcmBytes)
+err = pcm.EncodeInterleavedContext(ctx, w, cfg, pcmBytes)
 ```
 
 ## Command-line example

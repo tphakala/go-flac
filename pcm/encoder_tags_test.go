@@ -420,7 +420,7 @@ func TestEncoderRejectsNonUTF8VendorAndValue(t *testing.T) {
 
 			rejected(t, "EncodeInterleaved", EncodeInterleaved(&bytes.Buffer{}, tc.cfg, genPCM(tc.cfg, 64)))
 
-			// Reset shares the same init -> writeInitialMetadata -> buildVorbisComment funnel;
+			// Reset shares the same prepare -> buildVorbisComment funnel;
 			// construct from a valid Config first, then reconfigure with the invalid one.
 			enc, err := NewEncoder(&bytes.Buffer{}, base) // base has no tags/vendor: valid
 			if err != nil {

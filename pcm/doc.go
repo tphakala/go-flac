@@ -80,6 +80,13 @@
 //
 //	err := pcm.EncodeInterleaved(f, cfg, pcmBytes)
 //
+// EncodeInterleavedContext is the same with cancellation: it checks the context
+// before each 4096-sample block and returns an error wrapping ctx.Err(). The header
+// and the frames already encoded stay on the sink, so the caller discards the output
+// of a canceled call:
+//
+//	err := pcm.EncodeInterleavedContext(ctx, f, cfg, pcmBytes)
+//
 // # Reuse and decoding many streams
 //
 // Decoder.Reset rebinds an existing decoder to a new source and parses its header,

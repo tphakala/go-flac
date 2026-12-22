@@ -74,7 +74,7 @@ var _ io.WriteCloser = (*Encoder)(nil)
 // are 4..32; other depths are rejected.
 func NewEncoder(w io.Writer, cfg Config) (*Encoder, error) {
 	e := &Encoder{}
-	if err := e.init("NewEncoder", w, cfg, nil); err != nil {
+	if err := e.init("NewEncoder", w, cfg); err != nil {
 		return nil, err
 	}
 	return e, nil
@@ -97,7 +97,7 @@ func NewEncoder(w io.Writer, cfg Config) (*Encoder, error) {
 // constructed; on error it must not be used. Reset may be called on a closed
 // encoder, which is the usual pooling pattern (Reset, Write, Close, repeat).
 func (e *Encoder) Reset(w io.Writer, cfg Config) error {
-	return e.init("Reset", w, cfg, nil)
+	return e.init("Reset", w, cfg)
 }
 
 // minStreamInfoBlockSize is the smallest value the STREAMINFO min/max block-size
@@ -226,21 +226,32 @@ func buildVorbisComment(op string, cfg Config) ([]byte, error) {
 	return meta.EncodeVorbisComment(vendor, comments), nil
 }
 
-// init (re)initializes e to write a fresh FLAC stream to w using cfg. It backs
-// NewEncoder (on a zero-valued Encoder), Reset (on a previously used one), and the
-// one-shot EncodeInterleaved path; op names the calling API for error messages.
-// knownMD5, when non-nil, is the whole-input STREAMINFO MD5 precomputed by the
-// one-shot path: it is written into the placeholder up front and the per-frame
-// hashing is skipped (it would only recompute the same digest). The large buffers
-// (ch, work) are reused when the channel count and LPC order are unchanged from the
-// previous configuration, and the shape-independent bw and md5 are reused once
-// allocated, so a same-shape re-init allocates only the small fixed metadata header.
-func (e *Encoder) init(op string, w io.Writer, cfg Config, knownMD5 *[16]byte) error {
+// init validates the arguments, (re)initializes e for a fresh FLAC stream on w and
+// writes the stream header. It backs NewEncoder (on a zero-valued Encoder) and Reset
+// (on a previously used one); op names the calling API for error messages. The
+// one-shot path calls the two halves itself, because it has to look at its context
+// and hash the input between them.
+func (e *Encoder) init(op string, w io.Writer, cfg Config) error {
+	vcBody, err := e.prepare(op, w, cfg)
+	if err != nil {
+		return err
+	}
+	return e.writeInitialMetadata(op, vcBody)
+}
+
+// prepare is the half of init that writes nothing: it reports every invalid argument
+// and resets e for a fresh stream on w, so a caller can still stop with the sink
+// untouched. It returns the VORBIS_COMMENT body for writeInitialMetadata, nil when
+// none is wanted. The large buffers (ch, work) are reused when the channel count and
+// LPC order are unchanged from the previous configuration, and the shape-independent
+// bw and md5 are reused once allocated, so a same-shape call allocates only the small
+// fixed metadata header.
+func (e *Encoder) prepare(op string, w io.Writer, cfg Config) (vcBody []byte, err error) {
 	if w == nil {
-		return fmt.Errorf("go-flac/pcm: %s: nil writer", op)
+		return nil, fmt.Errorf("go-flac/pcm: %s: nil writer", op)
 	}
 	if err := validateConfig(op, cfg); err != nil {
-		return err
+		return nil, err
 	}
 
 	params := paramsForLevel(cfg.CompressionLevel)
@@ -260,19 +271,15 @@ func (e *Encoder) init(op string, w io.Writer, cfg Config, knownMD5 *[16]byte) e
 		e.ws = ws
 	}
 	e.cfg = cfg
-	// TotalSamples (when declared) and a precomputed MD5 (from the one-shot
-	// EncodeInterleaved path) are folded into the up-front STREAMINFO placeholder so
-	// a non-seekable sink emits a finalized header with no seek-back. Both placeholder
-	// writers below read e.si, so the values flow into whichever branch runs.
+	// TotalSamples (when declared) is folded into the up-front STREAMINFO placeholder
+	// so a non-seekable sink emits a finalized header with no seek-back. The one-shot
+	// path adds the input's MD5 to e.si before the header is written. Both branches of
+	// writeInitialMetadata read e.si, so the values flow into whichever runs.
 	e.si = flac.StreamInfo{SampleRate: cfg.SampleRate, Channels: cfg.Channels, BitDepth: cfg.BitDepth, TotalSamples: cfg.TotalSamples}
-	// skipHash disables per-frame input hashing. It is set both when the MD5 was
-	// supplied up front (the one-shot EncodeInterleaved path) and when the caller asked
-	// to skip the MD5 entirely (cfg.SkipMD5). Only the supplied-up-front case patches a
-	// value into si.MD5; cfg.SkipMD5 leaves it at the all-zero "unknown" sentinel.
-	e.skipHash = knownMD5 != nil || cfg.SkipMD5
-	if knownMD5 != nil {
-		e.si.MD5 = *knownMD5
-	}
+	// skipHash disables per-frame input hashing. The caller asked for that with
+	// cfg.SkipMD5, which leaves si.MD5 at the all-zero "unknown" sentinel; the one-shot
+	// path also sets it once it has hashed the whole input into si.MD5.
+	e.skipHash = cfg.SkipMD5
 	e.params = params
 	e.bytesPS = (cfg.BitDepth + 7) / 8
 	e.frameLen = e.bytesPS * cfg.Channels
@@ -322,33 +329,17 @@ func (e *Encoder) init(op string, w io.Writer, cfg Config, knownMD5 *[16]byte) e
 	}
 	e.points = e.points[:0]
 
-	return e.writeInitialMetadata(op)
-}
-
-// writeInitialMetadata writes the stream marker and the up-front metadata region to
-// e.w: STREAMINFO, an optional VORBIS_COMMENT block, and (when a seek table is
-// requested) the SEEKTABLE placeholder plus PADDING. It is split out of init to keep
-// that method's control flow legible; it reads the config already stored in e.cfg.
-func (e *Encoder) writeInitialMetadata(op string) error {
-	w, cfg := e.w, e.cfg
-
-	// Build the VORBIS_COMMENT block (if requested) before writing anything, so a bad
-	// tag name or an oversized block fails before any bytes reach the sink. It is
-	// written after STREAMINFO and, when a SEEKTABLE is present, before it: the
-	// SEEKTABLE shrink in Close depends on SEEKTABLE being immediately followed by the
-	// last=1 PADDING block, so nothing may come between them.
-	var vcBody []byte
+	// Build the VORBIS_COMMENT block (if requested) here rather than while writing, so
+	// a bad tag name or an oversized block fails before any bytes reach the sink.
 	if wantVorbisComment(cfg) {
-		b, err := buildVorbisComment(op, cfg)
-		if err != nil {
-			return err
+		if vcBody, err = buildVorbisComment(op, cfg); err != nil {
+			return nil, err
 		}
-		vcBody = b
 	}
 
 	if cfg.SeekTableInterval > 0 {
 		if e.ws == nil {
-			return fmt.Errorf("go-flac/pcm: %s: SeekTableInterval requires an io.WriteSeeker sink", op)
+			return nil, fmt.Errorf("go-flac/pcm: %s: SeekTableInterval requires an io.WriteSeeker sink", op)
 		}
 		e.seekInterval = cfg.SeekTableInterval
 		e.seekMaxPoints = cfg.SeekTableMaxPoints
@@ -368,6 +359,20 @@ func (e *Encoder) writeInitialMetadata(op string) error {
 			e.points = make([]meta.SeekPoint, 0, e.seekMaxPoints)
 		}
 		e.nextBoundary = int64(e.seekInterval)
+	}
+	return vcBody, nil
+}
+
+// writeInitialMetadata writes the stream marker and the up-front metadata region to
+// e.w: STREAMINFO, the VORBIS_COMMENT block when vcBody is non-nil, and (when a seek
+// table is requested) the SEEKTABLE placeholder plus PADDING. It is the half of init
+// that writes, and reads the state prepare left in e. VORBIS_COMMENT goes after
+// STREAMINFO and, when a SEEKTABLE is present, before it: the SEEKTABLE shrink in
+// Close depends on SEEKTABLE being immediately followed by the last=1 PADDING block,
+// so nothing may come between them.
+func (e *Encoder) writeInitialMetadata(op string, vcBody []byte) error {
+	w := e.w
+	if e.seekInterval > 0 {
 		siBody := meta.EncodeStreamInfo(e.si, 0, 0, 0, 0)
 		if err := meta.WriteStreamHeaderEx(w, siBody, false); err != nil { // last=0
 			return fmt.Errorf("go-flac/pcm: %s: write STREAMINFO: %w", op, err)
@@ -402,7 +407,7 @@ func (e *Encoder) writeInitialMetadata(op string) error {
 		// frame byte sizes stay 0 (not knowable without encoding first). A seekable
 		// sink keeps the 0 placeholder here and is patched with the measured value in
 		// Close.
-		blk := upfrontBlockSize(e.ws != nil, cfg)
+		blk := upfrontBlockSize(e.ws != nil, e.cfg)
 		siBody := meta.EncodeStreamInfo(e.si, blk, blk, 0, 0) // frame sizes unknown
 		if vcBody != nil {
 			// STREAMINFO is no longer the last block; the VORBIS_COMMENT block carries the
@@ -590,7 +595,7 @@ func (e *Encoder) Close() error {
 	if !e.skipHash {
 		// skipHash is false only on the internally hashed path, which folds the running
 		// digest in here. The skip cases are already handled elsewhere: an up-front MD5
-		// was set into si.MD5 in init, and Config.SkipMD5 leaves it at the all-zero
+		// was set into si.MD5 by the one-shot, and Config.SkipMD5 leaves it at the all-zero
 		// "unknown" sentinel.
 		copy(si.MD5[:], e.md5.Sum(nil))
 	}
