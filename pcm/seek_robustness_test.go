@@ -226,8 +226,9 @@ func smallFrameStream(t *testing.T, frames, maxFrame int, value int32) []byte {
 
 // TestSeekReadsSmallFramesOnce pins that the forward scan of a seek steps through the
 // bytes it has already read, instead of reading a new window for each frame it passes.
-// The second row also needs a limit on the first window: its max frame size asks for one
-// that holds the whole stream, and every halving step would read up to its end.
+// The first window needs both its limits: the max frame size of the first row asks for one
+// that holds only two frames, and that of the second row for one that holds the whole
+// stream, which every halving step would read to its end.
 func TestSeekReadsSmallFramesOnce(t *testing.T) {
 	for _, c := range []struct{ maxFrame, frames int }{
 		{16, 20000},
@@ -239,13 +240,16 @@ func TestSeekReadsSmallFramesOnce(t *testing.T) {
 			dec := mustDecoder(t, src)
 			total := int64(c.frames) * rangeFrameSamples
 			for _, target := range []int64{rangeFrameSamples, total / 2, total + 1} {
-				src.bytes = 0
+				src.reads, src.bytes = 0, 0
 				landed, err := dec.SeekToSample(target)
 				if want := min(target, total); err != nil || landed != want {
 					t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, want)
 				}
 				if limit := 4 * len(stream); src.bytes > limit {
 					t.Errorf("SeekToSample(%d) read %d bytes of a %d-byte stream, want at most %d", target, src.bytes, len(stream), limit)
+				}
+				if src.reads > 16 { // it takes 2 to 7
+					t.Errorf("SeekToSample(%d) made %d reads, want at most 16", target, src.reads)
 				}
 			}
 		})
