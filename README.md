@@ -66,8 +66,8 @@ reusable scratch buffer keeps steady-state per-block heap allocations near zero.
 `ErrSeekUnsupported` when the source is not seekable and `ErrInvalidSeek` on a
 negative sample index. When STREAMINFO records the sample count and the audio at
 the target is missing or damaged with no good frame found after it, the seek
-fails with `ErrTruncatedStream` or the damaged frame's decode error. Mid-stream
-resync from a non-fLaC start position remains future work.
+fails with `ErrTruncatedStream`, or with the decode error of the bytes found
+there. Mid-stream resync from a non-fLaC start position remains future work.
 
 ## Audio quality
 
