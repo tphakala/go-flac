@@ -74,7 +74,7 @@ pcm/frameio.go        FrameEncoder and FrameDecoder: frame-at-a-time encode and 
 pcm/decoder.go        Decoder (io.Reader, io.WriterTo), options, Reset, SeekToSample, SEEKTABLE-narrowed seek
 pcm/decode_oneshot.go DecodeInterleaved[Limit], DefaultMaxDecodedBytes, ErrDecodeLimit
 pcm/convert.go        WithConvertTo sample shifting
-pcm/pack.go           Interleave and pack helpers (mono and stereo fast paths: 16-bit both ways, 24-bit pack; generic fallback)
+pcm/pack.go           Interleave and pack helpers (mono and stereo fast paths, generic fallback)
 
 internal/frame/       decode and encode of frames and subframes, workspace (reusable scratch), resync
 internal/i32/         i32_amd64.go/.s and i32_arm64.go/.s (SIMD), i32_go.go and i32_other.go (pure Go),
