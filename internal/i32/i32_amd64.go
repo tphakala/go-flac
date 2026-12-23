@@ -4,43 +4,12 @@ package i32
 
 import "github.com/tphakala/simd/cpu"
 
-// Minimum number of int32 pairs before the AVX kernel beats the scalar loop.
-// AVX processes 8 pairs (8 int32 per 256-bit register) per iteration.
+// Minimum number of int32 values before an AVX2 kernel beats the scalar loop: one
+// 256-bit register holds 8.
 const minAVXElements = 8
 
-// hasAVX gates the SIMD kernels. The interleave kernels use only AVX1
-// instructions (VUNPCKLPS / VPERM2F128 / VSHUFPS), so AVX without AVX2 is
-// sufficient. This checks the CPU feature explicitly rather than relying on
-// length alone, so the package is safe on the (now rare) AVX-less amd64
-// baseline.
-var hasAVX = cpu.X86.AVX
-
-func interleave2I32(dst, a, b []int32) {
-	if hasAVX && len(a) >= minAVXElements {
-		interleave2AVX(dst, a, b)
-		return
-	}
-	interleave2Go(dst, a, b)
-}
-
-func deinterleave2I32(a, b, src []int32) {
-	if hasAVX && len(a) >= minAVXElements {
-		deinterleave2AVX(a, b, src)
-		return
-	}
-	deinterleave2Go(a, b, src)
-}
-
-//go:noescape
-func interleave2AVX(dst, a, b []int32)
-
-//go:noescape
-func deinterleave2AVX(a, b, src []int32)
-
-// The arithmetic / decorrelation / fixed-predictor kernels operate on 256-bit
-// integer lanes (VPADDD/VPSUBD/VPSRAD/...), which require AVX2 rather than the
-// AVX1 that suffices for the float-shuffle interleave kernels above. They gate
-// on AVX2 explicitly and fall back to the pure-Go reference otherwise.
+// hasAVX2 gates the kernels, which operate on 256-bit integer lanes
+// (VPADDD/VPSUBD/VPSRAD/...). Without it the pure-Go reference runs.
 var hasAVX2 = cpu.X86.AVX2
 
 // hasRestoreSIMD gates lpcRestoreAVX2, which shifts with SARXQ and so needs BMI2
