@@ -21,6 +21,10 @@ type Frame struct {
 	Number            uint64    // sample number (variable blocksize) or frame number (fixed)
 	VariableBlockSize bool      // true => Number is a sample number; false => a frame number
 
+	// claimed is the number of samples, over all channels, that the header asks for which
+	// the last Decode read, or 0 when it rejected the header. FindNextFrame charges for it.
+	claimed int32
+
 	work32 [2][]int32 // reusable stereo-decorrelation scratch (common path)
 	work64 [2][]int64 // reusable scratch for the wide (25-32 bps) int64 decode path
 
@@ -98,6 +102,7 @@ func Decode(br *bitio.Reader, si flac.StreamInfo, dst *Frame) (err error) {
 	// the largest frame seen). reset() clears the CRC-8 and empties the scratch;
 	// SetTapper installs &dst.crc with no allocation (a pointer into the already-heap-
 	// resident Frame). The tap starts in per-byte mode for the header.
+	dst.claimed = 0
 	dst.crc.reset()
 	br.SetTapper(&dst.crc)
 	defer br.SetTapper(nil)
@@ -126,6 +131,7 @@ func Decode(br *bitio.Reader, si flac.StreamInfo, dst *Frame) (err error) {
 
 	nch := hdr.channels()
 	ensureChannels(dst, nch, hdr.blockSize)
+	dst.claimed = int32(nch * hdr.blockSize)
 
 	// outOfRange is the deferred range verdict. It lives in this call only, so a
 	// rejected frame leaves no state for the next Decode.

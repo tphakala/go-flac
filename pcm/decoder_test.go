@@ -243,26 +243,41 @@ func zeroStreamInfoMD5(data []byte) {
 	}
 }
 
-// truncateAtFrameBoundary returns data up to the start of the nth audio frame by
-// decoding n frames and recording the byte offset. It reuses frame.FindNextFrame to
-// locate frame starts after the metadata section.
+// truncateAtFrameBoundary returns data up to the start of the nth audio frame.
 func truncateAtFrameBoundary(tb testing.TB, data []byte, n int) []byte {
+	tb.Helper()
+	return data[:frameOffsets(tb, data, n)[n]]
+}
+
+// frameOffsets returns the byte offsets of the first n audio frames and of the end of
+// the last of them. It reuses frame.FindNextFrame to locate frame starts after the
+// metadata section.
+func frameOffsets(tb testing.TB, data []byte, n int) []int {
 	tb.Helper()
 	br := bitio.NewReader(bytes.NewReader(data))
 	sm, err := meta.ReadMetadata(br)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	audio := int(br.BytesRead())
-	off := audio
+	off := int(br.BytesRead())
+	offs := make([]int, 1, n+1)
+	offs[0] = off
 	var fr frame.Frame
 	var r bitio.Reader
 	for i := range n {
-		s, consumed, res := frame.FindNextFrame(&r, data[off:], sm.Info, &fr)
+		s, consumed, res := frame.FindNextFrame(&r, data[off:], true, new(1<<30), sm.Info, &fr)
 		if res != frame.FrameFound {
 			tb.Fatalf("frame %d not found: %v", i, res)
 		}
 		off += s + consumed
+		offs = append(offs, off)
 	}
-	return data[:off]
+	return offs
+}
+
+// damageFrames gives frames from to to-1 a wrong CRC-16. offs is what frameOffsets returns.
+func damageFrames(stream []byte, offs []int, from, to int) {
+	for i := from; i < to; i++ {
+		stream[offs[i+1]-1] ^= 1
+	}
 }

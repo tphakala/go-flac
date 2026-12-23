@@ -31,7 +31,9 @@ type Decoder struct {
 
 	audioStart   int64            // absolute byte offset of the first frame
 	streamEnd    int64            // absolute file size
-	nominalBlock int              // STREAMINFO max block size; fixed-blocksize nominal
+	nominalBlock int              // samples per count of a fixed-blocksize frame number, see firstSample
+	learned      bool             // nominalBlock comes from the frames, see learnNumbering
+	scanBudget   int              // what is left of maxScanCost in the current seek
 	maxFrame     int              // STREAMINFO max frame size (0 unknown), seek-probe sizing
 	seekPoints   []meta.SeekPoint // parsed SEEKTABLE points (nil when absent); narrows seeks
 	vendor       string           // VORBIS_COMMENT vendor string ("" when absent)
@@ -228,7 +230,9 @@ func (d *Decoder) init(op string, r io.Reader) error {
 			d.seekable = true
 			d.audioStart = audioStart
 			d.streamEnd = streamEnd
-			d.nominalBlock = sm.MaxBlock
+			if sm.MinBlock == sm.MaxBlock {
+				d.nominalBlock = sm.MaxBlock
+			}
 			d.maxFrame = sm.MaxFrame
 			d.seekPoints = sm.SeekPoints
 		}
@@ -272,6 +276,7 @@ func (d *Decoder) clearStream() {
 	d.audioStart = 0
 	d.streamEnd = 0
 	d.nominalBlock = 0
+	d.learned = false
 	d.maxFrame = 0
 	d.seekPoints = nil
 	d.vendor = ""
@@ -345,6 +350,13 @@ const (
 // decodeAt, which like Read buffers all of it.
 const maxProbeWindow = 1 << 24 // 16 MiB
 
+// maxScanCost is the budget of one seek for frame starts that turn out not to be good
+// frames, in the units of frame.FindNextFrame. An intact file spends next to nothing,
+// because a false start with a valid header CRC-8 is rare; a damaged stereo frame of 4096
+// samples costs 2 and the largest frame 65 or more. So a seek gets past a few hundred
+// damaged frames of the usual size, but tries only a few of the largest.
+const maxScanCost = 512
+
 // SeekToSample positions the decoder so the next Read/WriteTo yields audio starting at
 // sampleIndex. It requires the source to be an io.Seeker. It returns the sample index
 // positioned at, which is sampleIndex unless one of the cases below applies. Seeking to
@@ -360,15 +372,18 @@ const maxProbeWindow = 1 << 24 // 16 MiB
 // TotalSamples is known, that and io.ErrUnexpectedEOF when it ends inside the frame
 // there, and flac.ErrCRCMismatch, flac.ErrUnsupported or flac.ErrSampleOutOfRange when
 // that frame is damaged. With TotalSamples known, bytes there that are no frame, such as
-// a tag, also give flac.ErrUnsupported. Damage can also make a frame seem to run past the
-// end of the source, which is what a cut frame looks like: a seek that meets one can fail
-// even when good frames follow it.
+// a tag, also give flac.ErrUnsupported. The work a seek spends on damaged frames is
+// limited: one that meets a long run of them, a few hundred of 4096 stereo samples or
+// fewer of larger ones, gives up with the error for what follows the last good frame it
+// passed, even when a good frame comes later. When STREAMINFO does not say how the frames
+// are numbered and too few good ones are left to tell, the error is flac.ErrCRCMismatch.
 //
 // An unknown-length stream cannot show that frames are missing, so a target past its
 // last good frame normally positions at the end of that frame. The seek fails instead
 // when the source ends inside a later frame, after its first two bytes, or when a
 // damaged frame whose sync code is intact directly follows the last good one. Other
-// trailing bytes, such as a tag, are ignored unless they look like a cut frame.
+// trailing bytes, such as a tag, are ignored unless they look like a cut frame or a long
+// run of damaged ones.
 //
 // A target in an earlier, good frame still lands. Reading on from there reports a cut or
 // damaged frame when it gets to it, but missing frames read as a plain io.EOF, because a
@@ -400,14 +415,7 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 		return d.seekToEnd(total)
 	}
 	d.probeBuf = d.probeBuf[:0] // the source may have changed since the last seek read it
-	if d.nominalBlock <= 0 {
-		// STREAMINFO did not record a max block size (MaxBlock == 0). Discover the
-		// fixed-blocksize nominal block size from the first frame so frame numbers map to
-		// sample numbers; for a variable-blocksize stream it stays 0 and is unused.
-		if err := d.ensureNominalBlock(); err != nil {
-			return d.seekFailed(err)
-		}
-	}
+	d.scanBudget = maxScanCost
 	fr, ok, err := d.searchFrame(sampleIndex)
 	if err != nil {
 		return d.seekFailed(err)
@@ -459,11 +467,17 @@ type foundFrame struct {
 // The search halves the byte range by probing its midpoint and, once the range is small,
 // scans forward from lo. lo only ever moves past good frames that end at or before
 // target, and only a probe at lo gives a verdict, so a wrong hi costs time, not
-// correctness.
+// correctness. When lo reaches a hi that came from a SEEKTABLE point, the point was wrong
+// and hi goes back to the end of the source. That changes no result, only how many frames
+// the search steps through: it would otherwise go on from lo frame by frame.
+//
+// A frame whose number STREAMINFO does not explain makes the search learn the numbering
+// from the first frames, once per stream, before it uses the frame's position.
 func (d *Decoder) searchFrame(target int64) (found foundFrame, ok bool, err error) {
 	const linearWindow = probeChunkMin // bytes; below this, scan forward frame by frame
 	lo, hi := d.narrowBySeekTable(target, d.audioStart, d.streamEnd)
 	narrowed := lo > d.audioStart // by a point not yet shown to lie before target
+	capped := hi < d.streamEnd    // by a point not yet shown to lie past target
 	var end int64                 // end sample of the last good frame passed
 	for {
 		b := lo
@@ -474,15 +488,22 @@ func (d *Decoder) searchFrame(target int64) (found foundFrame, ok bool, err erro
 		if err != nil {
 			return foundFrame{}, false, err
 		}
+		if pf := &d.probeFrame; res == frame.FrameFound && !d.learned && !pf.VariableBlockSize && pf.BlockSize > d.nominalBlock {
+			// STREAMINFO does not explain this frame, so its position is not known yet.
+			if err := d.learnNumbering(); err != nil {
+				return foundFrame{}, false, err
+			}
+			continue // learning decoded other frames into d.probeFrame
+		}
 		if res != frame.FrameFound || fr.first > target {
 			if b > lo {
-				hi = b // the frame holding target, if there is one, starts below b
+				hi, capped = b, false // the frame holding target, if there is one, starts below b
 				continue
 			}
 			if narrowed {
 				// A SEEKTABLE is untrusted: its point may lie past the target frame, so
 				// search the whole audio range before giving a verdict.
-				lo, hi, narrowed = d.audioStart, d.streamEnd, false
+				lo, hi, narrowed, capped = d.audioStart, d.streamEnd, false, false
 				continue
 			}
 		}
@@ -501,6 +522,9 @@ func (d *Decoder) searchFrame(target int64) (found foundFrame, ok bool, err erro
 			return fr, true, nil
 		}
 		lo, end, narrowed = fr.end, fr.next, false
+		if capped && lo >= hi {
+			hi, capped = d.streamEnd, false
+		}
 	}
 }
 
@@ -542,19 +566,22 @@ func (d *Decoder) probed(end int64) foundFrame {
 	return foundFrame{end: end, first: first, next: first + int64(d.probeFrame.BlockSize)}
 }
 
-// firstSample returns the first inter-channel sample index of a decoded frame.
+// firstSample returns the first inter-channel sample index of a decoded frame. For the
+// number of a fixed-blocksize frame it goes by d.nominalBlock: the block size when the
+// numbers count frames, 1 when they count samples, and 0 while neither is known.
 func (d *Decoder) firstSample(fr *frame.Frame) int64 {
 	if fr.VariableBlockSize {
 		return int64(fr.Number) // coded sample number
 	}
-	return int64(fr.Number) * int64(d.nominalBlock) // frame number * nominal block size
+	return int64(fr.Number) * int64(d.nominalBlock)
 }
 
 // probe finds the first CRC-16-valid frame, with all samples inside its bit depth,
 // at or after absolute offset b, decoding it into d.probeFrame. res is FrameFound with
 // the frame's position; FrameNotFound when no frame starts between b and the end of the
-// source; or FrameTruncated when one may start there but is incomplete, because the
-// source or a window of maxProbeWindow bytes ends inside it. It does not disturb d.br.
+// source; or FrameTruncated when the scan cannot tell: one may start there but is
+// incomplete, because the source ends inside it with no good frame after it, or a window
+// of maxProbeWindow bytes does, or d.scanBudget is used up. It does not disturb d.br.
 //
 // It looks first in the bytes the previous probe of this seek read, so a forward scan
 // does not read them again for every frame. Only a whole frame found there counts: what
@@ -562,7 +589,7 @@ func (d *Decoder) firstSample(fr *frame.Frame) int64 {
 // at b.
 func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error) {
 	if off := b - d.probeOff; off >= 0 && off < int64(len(d.probeBuf)) {
-		s, consumed, found := frame.FindNextFrame(&d.resyncR, d.probeBuf[off:], d.info, &d.probeFrame)
+		s, consumed, found := frame.FindNextFrame(&d.resyncR, d.probeBuf[off:], false, &d.scanBudget, d.info, &d.probeFrame)
 		if found == frame.FrameFound {
 			return d.probed(b + int64(s+consumed)), frame.FrameFound, nil
 		}
@@ -589,12 +616,12 @@ func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error
 		// A short read means the source ended before the measured streamEnd (truncated
 		// since NewDecoder measured it), so this is the physical end of the stream.
 		atEnd := b+int64(rn) >= d.streamEnd || int64(rn) < n
-		s, consumed, found := frame.FindNextFrame(&d.resyncR, buf, d.info, &d.probeFrame)
+		s, consumed, found := frame.FindNextFrame(&d.resyncR, buf, atEnd, &d.scanBudget, d.info, &d.probeFrame)
 		switch found {
 		case frame.FrameFound:
 			return d.probed(b + int64(s+consumed)), frame.FrameFound, nil
 		case frame.FrameTruncated:
-			if atEnd || window >= maxProbeWindow {
+			if atEnd || window >= maxProbeWindow || d.scanBudget < 0 {
 				return foundFrame{}, frame.FrameTruncated, nil
 			}
 			window = min(2*window, maxProbeWindow) // grow and retry from the same base
@@ -608,17 +635,36 @@ func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error
 	return foundFrame{}, frame.FrameNotFound, nil
 }
 
-// ensureNominalBlock discovers the fixed-blocksize nominal block size from the first
-// audio frame when STREAMINFO did not record a max block size (MaxBlock == 0). For a
-// variable-blocksize stream the nominal block size is unused, so it is left at zero.
-func (d *Decoder) ensureNominalBlock() error {
-	_, res, err := d.probe(d.audioStart)
+// learnNumbering finds out from the first two good frames what the numbers of
+// fixed-blocksize frames count, for a stream whose STREAMINFO does not say: it gives
+// different minimum and maximum block sizes, or none, or a maximum the frames exceed.
+// Numbers that count frames grow by one per frame, plus one for each frame missing in
+// between. Numbers that count samples, as some encoders wrote them before the format had
+// a bit to say so, grow by at least the block size. STREAMINFO cannot tell the two apart,
+// because some encoders also count a short last block as the minimum.
+//
+// It always starts at the first frame, so the outcome does not depend on the frame that
+// made it necessary. When there are not enough good frames to tell it returns an error
+// and stores nothing. It leaves some other frame in d.probeFrame.
+func (d *Decoder) learnNumbering() error {
+	first, res, err := d.probe(d.audioStart)
+	if err == nil && res != frame.FrameFound {
+		first, err = d.decodeAt(d.audioStart) // larger than the probe window, or an error
+	}
 	if err != nil {
 		return err
 	}
-	if res == frame.FrameFound && !d.probeFrame.VariableBlockSize {
-		d.nominalBlock = d.probeFrame.BlockSize
+	num, step := d.probeFrame.Number, d.probeFrame.BlockSize
+	_, res, err = d.probe(first.end)
+	switch {
+	case err != nil:
+		return err
+	case res == frame.FrameFound && d.probeFrame.Number >= num+uint64(step):
+		step = 1
+	case res != frame.FrameFound && (num > 0 || d.scanBudget < 0): // number 0 is sample 0 either way
+		return fmt.Errorf("go-flac/pcm: SeekToSample: too few good frames to tell how they are numbered: %w", flac.ErrCRCMismatch)
 	}
+	d.nominalBlock, d.learned = step, true
 	return nil
 }
 

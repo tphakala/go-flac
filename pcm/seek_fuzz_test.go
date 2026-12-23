@@ -38,21 +38,33 @@ func buildRamp(channels, bps, samples int) (data []byte, count int) {
 }
 
 // sequentialEnd returns the sample count of an intact stream: one that decodes from its
-// first frame to a clean end with every frame starting where the previous one ended. ok
-// is false for any other stream, whose frame numbers say nothing about its length, and
-// when STREAMINFO has no max block size to turn frame numbers into positions.
+// first frame to a clean end, with the frames numbered in one of the ways a seek can
+// follow. Either every number is the count of samples before the frame, which a seek
+// assumes only for frames of the variable kind or when STREAMINFO names no single block
+// size, or every number is the frame index and all blocks but the last have one size, the
+// one in STREAMINFO if it names one. ok is false for any other stream, whose frame
+// numbers say nothing about its length.
 func sequentialEnd(data []byte) (end int64, ok bool) {
 	d, err := NewDecoder(bytes.NewReader(data), SkipMD5Verification())
-	if err != nil || d.nominalBlock == 0 {
+	if err != nil {
 		return 0, false
 	}
-	for {
+	bySample, byIndex := true, true
+	block := d.nominalBlock // the size of all blocks but the last, 0 while unknown
+	for i := uint64(0); ; i++ {
+		start := d.decoded
 		err := d.decodeNextFrame()
 		if errors.Is(err, io.EOF) {
-			return int64(d.decoded), true
+			return int64(d.decoded), bySample || byIndex
 		}
-		if err != nil || d.firstSample(&d.frame)+int64(d.frame.BlockSize) != int64(d.decoded) {
+		if err != nil {
 			return 0, false
+		}
+		fr := &d.frame
+		bySample = bySample && fr.Number == start && (fr.VariableBlockSize || d.nominalBlock == 0)
+		byIndex = byIndex && fr.Number == i && !fr.VariableBlockSize && start == i*uint64(block)
+		if block == 0 {
+			block = fr.BlockSize
 		}
 	}
 }
@@ -71,6 +83,13 @@ func FuzzSeek(f *testing.F) {
 	f.Add(cut, int64(3*4096))
 	// Unknown length, with a last frame the search passes while it halves the range.
 	f.Add(encodeNoise(f, 2, 24, 3*4096, false), int64(20000))
+	// Fixed-blocksize frames that code sample numbers.
+	old, _, _ := numberedStream(f, 100, 4608, oldFormatBlocks, bySample)
+	f.Add(old, int64(9000))
+	// A damaged middle frame that seems to run past the end of the source.
+	cutLooking := bytes.Clone(base)
+	cutLooking[frameOffsets(f, base, 1)[1]+7] ^= 0x10
+	f.Add(cutLooking, int64(total)-1)
 	f.Fuzz(func(t *testing.T, data []byte, target int64) {
 		dec, err := NewDecoder(bytes.NewReader(data))
 		if err != nil {
