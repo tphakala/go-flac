@@ -354,9 +354,9 @@ const maxProbeWindow = 1 << 24 // 16 MiB
 // frames, in the units of frame.FindNextFrame. An intact file spends next to nothing,
 // because a false start with a valid header CRC-8 is rare; a damaged stereo frame of 4096
 // samples costs 2 and the largest frame 65 or more. The probes of one seek overlap, so
-// what a run of damaged frames costs depends on where it lies: in 16-bit and 24-bit
-// stereo streams of 3000 frames, the shortest run that failed a seek was 90 frames. The
-// largest frames use the budget up after about ten.
+// what a run of damaged frames costs depends on where it lies. In streams of noise the
+// shortest runs found to fail a seek were just under 80 stereo frames of 4096 samples, 29
+// of 16384, and 2 frames of the largest kind, 8 channels of 65535 samples.
 const maxScanCost = 1024
 
 // SeekToSample positions the decoder so the next Read/WriteTo yields audio starting at
@@ -375,11 +375,12 @@ const maxScanCost = 1024
 // there, and flac.ErrCRCMismatch, flac.ErrUnsupported or flac.ErrSampleOutOfRange when
 // that frame is damaged. With TotalSamples known, bytes there that are no frame, such as
 // a tag, also give flac.ErrUnsupported. The work a seek spends on damaged frames is
-// limited: one that meets a long run of them, of the order of a hundred frames of 4096
-// stereo samples or fewer larger ones, depending on where the run lies, gives up with the
-// error for what follows the last good frame it passed, even when a good frame comes
-// later. A seek also fails when STREAMINFO does not say how the frames are numbered and
-// too few good ones are left to tell.
+// limited. One that meets too many of them gives up with the error for what follows the
+// last good frame it passed, even when a good frame comes later. How many depends on where
+// they lie and on their size: of the order of a hundred in a row for frames of 4096 stereo
+// samples, but only a couple for 65535 samples in 8 channels. A seek also fails when
+// STREAMINFO does not say how the frames are numbered and too few good ones are left to
+// tell.
 //
 // An unknown-length stream cannot show that frames are missing, so a target past its
 // last good frame normally positions at the end of that frame. The seek fails instead
