@@ -255,8 +255,8 @@ encoded size over input size:
 
 go-flac matches libFLAC's compression ratio and is faster than the flac 1.5.0 that
 Ubuntu and Debian package: by 36% and 32% here, and by 48% and 38% on stereo music.
-This is the code after v1.5.0, which reaches 157 and 51 MB/s. Numbers vary with
-hardware and input, so re-run the script to reproduce them on your own machine.
+This is v1.6.0; v1.5.0 reaches 157 and 51 MB/s. Numbers vary with hardware and
+input, so re-run the script to reproduce them on your own machine.
 
 ## Sponsor
 
