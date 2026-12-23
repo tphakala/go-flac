@@ -2,6 +2,9 @@ package frame
 
 import (
 	"bytes"
+	"errors"
+	"io"
+	"slices"
 	"testing"
 
 	flac "github.com/tphakala/go-flac"
@@ -55,5 +58,37 @@ func TestDecodeOneFrame(t *testing.T) {
 	}
 	if fr.Channels[0][0] != 100 || fr.Channels[1][0] != -100 {
 		t.Fatalf("samples %d %d", fr.Channels[0][0], fr.Channels[1][0])
+	}
+}
+
+// TestDecodeFramesInARow decodes frames that follow each other in one reader. The CRCs of
+// each must cover its own bytes and none of the frame before, whose CRC-16 lies in between.
+func TestDecodeFramesInARow(t *testing.T) {
+	const bs, frames = 512, 3
+	si := flac.StreamInfo{SampleRate: 44100, Channels: 2, BitDepth: 16}
+	p := Params{Stereo: StereoFull, MaxPartitionOrder: 4, MaxLPCOrder: 8, LPCPrecision: 14, ExhaustiveFixed: true}
+	signal := arSignal16(2 * bs * frames)
+	channels := func(f int) (left, right []int32) {
+		s := signal[2*bs*f:]
+		return s[:bs], s[bs : 2*bs]
+	}
+
+	var stream bytes.Buffer
+	for f := range frames {
+		left, right := channels(f)
+		stream.Write(EncodeFrame(bitio.NewWriter(), NewWorkspace(bs, 2, 8), p, si, [][]int32{left, right}, uint64(f)))
+	}
+	br := bitio.NewReader(&stream)
+	var fr Frame
+	for f := range frames {
+		if err := Decode(br, si, &fr); err != nil {
+			t.Fatalf("frame %d: %v", f, err)
+		}
+		if left, right := channels(f); !slices.Equal(fr.Channels[0], left) || !slices.Equal(fr.Channels[1], right) {
+			t.Fatalf("frame %d decodes to other samples", f)
+		}
+	}
+	if err := Decode(br, si, &fr); !errors.Is(err, io.EOF) {
+		t.Fatalf("after the last frame: %v, want io.EOF", err)
 	}
 }
