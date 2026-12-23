@@ -32,8 +32,9 @@ func randStereo16(bs int, seed uint32) (left, right []int32) {
 // runs before it, so Decode returns ErrCRCMismatch here.
 //
 // Then a damaged byte of the first block, folded before the first refill, must make the
-// CRC-16 reject the frame. Byte 4096 of this fixture is a residual byte, so nothing else
-// in the decode fails before the CRC-16 does.
+// CRC-16 reject the frame. The encoder stores this noise in VERBATIM subframes, so byte
+// 4096 is part of a raw sample, and nothing else in the decode fails before the CRC-16
+// does.
 func TestDecodeLargeFrameCrossesReaderRefill(t *testing.T) {
 	si := flac.StreamInfo{SampleRate: 44100, Channels: 2, BitDepth: 16}
 	const bs = 8192
