@@ -378,8 +378,8 @@ const maxScanCost = 1024
 // limited: one that meets a long run of them, of the order of a hundred frames of 4096
 // stereo samples or fewer larger ones, depending on where the run lies, gives up with the
 // error for what follows the last good frame it passed, even when a good frame comes
-// later. When STREAMINFO does not say how the frames
-// are numbered and too few good ones are left to tell, the error is flac.ErrCRCMismatch.
+// later. A seek also fails when STREAMINFO does not say how the frames are numbered and
+// too few good ones are left to tell.
 //
 // An unknown-length stream cannot show that frames are missing, so a target past its
 // last good frame normally positions at the end of that frame. The seek fails instead
@@ -650,8 +650,9 @@ func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error
 // because some encoders also count a short last block as the minimum.
 //
 // It always starts at the first frame, so the outcome does not depend on the frame that
-// made it necessary. When there are not enough good frames to tell it returns an error
-// and stores nothing. It leaves some other frame in d.probeFrame.
+// made it necessary. When there are not enough good frames to tell it returns the error
+// for what follows the first one, and an error from the source as it is; either way it
+// stores nothing. It leaves some other frame in d.probeFrame.
 func (d *Decoder) learnNumbering() error {
 	first, res, err := d.probe(d.audioStart)
 	if err == nil && res != frame.FrameFound {
@@ -662,13 +663,20 @@ func (d *Decoder) learnNumbering() error {
 	}
 	num, step := d.probeFrame.Number, d.probeFrame.BlockSize
 	_, res, err = d.probe(first.end)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
-	case res == frame.FrameFound && d.probeFrame.Number >= num+uint64(step):
+	}
+	if res != frame.FrameFound {
+		_, err = d.decodeAt(first.end) // as above
+		if err != nil && !isStreamError(err) {
+			return err
+		}
+	}
+	switch {
+	case err == nil && d.probeFrame.Number >= num+uint64(step):
 		step = 1
-	case res != frame.FrameFound && (num > 0 || d.scanBudget < 0): // number 0 is sample 0 either way
-		return fmt.Errorf("go-flac/pcm: SeekToSample: too few good frames to tell how they are numbered: %w", flac.ErrCRCMismatch)
+	case err != nil && (num > 0 || d.scanBudget < 0): // number 0 is sample 0 either way
+		return fmt.Errorf("go-flac/pcm: SeekToSample: too few good frames to tell how they are numbered: %w", err)
 	}
 	d.nominalBlock, d.learned = step, true
 	return nil
@@ -765,6 +773,13 @@ func cutFrameError(err error) error {
 		return fmt.Errorf("%w: %w", flac.ErrTruncatedStream, err)
 	}
 	return err
+}
+
+// isStreamError reports whether an error of decodeAt is about the bytes of the stream, and
+// not about reading them from the source.
+func isStreamError(err error) bool {
+	return errors.Is(err, flac.ErrTruncatedStream) || errors.Is(err, flac.ErrCRCMismatch) ||
+		errors.Is(err, flac.ErrUnsupported) || errors.Is(err, flac.ErrSampleOutOfRange)
 }
 
 // checkFrameStreamInfo returns an error wrapping flac.ErrStreamInfoMismatch when
