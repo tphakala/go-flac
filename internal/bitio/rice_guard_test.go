@@ -38,19 +38,20 @@ func TestReadRice32StaysInBounds(t *testing.T) {
 }
 
 // TestWriteRice32StaysInBounds writes from and into slices that end at a page that faults.
-// One k merges the codes of a block by fours, the other by pairs.
+// The codes are the longest that a kernel still merges, by fours (14 bits) and by pairs (28
+// bits), so its last store reaches as far as it can.
 func TestWriteRice32StaysInBounds(t *testing.T) {
 	if !hasRiceWriteKernel {
 		t.Skip("no kernel for this CPU")
 	}
 	const maxRes, maxBuf = 64, 160
 	guardedRes, guardedBuf := memtest.BeforeGuard[int32](t, maxRes), memtest.BeforeGuard[byte](t, maxBuf)
-	for _, k := range []uint{3, 20} {
-		rng := rand.New(rand.NewPCG(uint64(k), 3))
+	for _, c := range []struct{ k, bits uint }{{3, 14}, {3, 28}, {20, 28}} {
+		k := c.k
 		for resLen := range maxRes + 1 {
 			res := guardedRes[maxRes-resLen:]
 			for i := range res {
-				res[i] = int32(rng.Uint32()) >> (31 - k)
+				res[i] = unfold[int32](uint64(c.bits-1-k) << k)
 			}
 			for bufLen := range maxBuf + 1 {
 				buf := guardedBuf[maxBuf-bufLen:]
