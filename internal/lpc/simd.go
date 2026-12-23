@@ -44,7 +44,7 @@ func FixedResidualsDiff(dst, src []int32, order int) {
 //
 // so dst[order:] equals the residual slice ComputeLPCResiduals(_, src, qcoeff,
 // shift, order) would produce. dst must have length len(src) and MUST NOT alias
-// src. shift is FLAC's quantization right-shift (0..31).
+// src. shift is FLAC's quantization right-shift (0..15).
 //
 // It dispatches to the SIMD i32.LPCResidualEncode kernel (AVX2/NEON/pure Go),
 // which accumulates the prediction in int64, arithmetic-shifts the full sum before

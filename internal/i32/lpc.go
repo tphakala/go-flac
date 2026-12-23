@@ -103,7 +103,7 @@ func LPCRestoreNarrowSafe(coeffs []int32, bps, shift uint) bool {
 // leaves any trailing capacity in res untouched. An empty coeffs (order 0) or
 // fewer than order+1 samples yields all warm-up (res is samples verbatim).
 //
-// shift is the quantization right-shift (FLAC uses 0..31). It is clamped to 63
+// shift is the quantization right-shift (FLAC uses 0..15). It is clamped to 63
 // so the result stays consistent across the Go and SIMD paths: a shift of 63 or
 // more of a 64-bit accumulator already yields 0 or -1, and the SIMD kernels'
 // shifts are only valid for counts in [0, 63].
