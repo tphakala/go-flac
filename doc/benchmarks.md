@@ -38,12 +38,26 @@ Ubuntu package it. The last column compares go-flac v1.6.0 with it.
 | Cortex-A53 | 44.1 kHz, 16-bit, stereo | 15.8 | 34.1 | 37.7 | -10% |
 | Cortex-A53 | 96 kHz, 24-bit, stereo | 14.2 | 38.7 | 37.5 | +3% |
 
-v1.6.0 is about 1.7 to 2.7 times as fast as v1.5.0. It is faster than `flac` on the
-i5-7260U and the Cortex-A76. On the Cortex-A53 `flac` is still ahead, except for
-decoding 24-bit audio.
+v1.6.0 is about 1.7 to 2.7 times as fast as v1.5.0. It is faster than the packaged
+`flac` on the i5-7260U and the Cortex-A76. On the Cortex-A53 `flac` is still ahead,
+except for decoding 24-bit audio.
 
 The two 16-bit recordings come out 0.1% and 0.3% larger than with `flac -5`, and the
 24-bit one has the same size.
+
+### Against a faster build of flac
+
+The packaged `flac` is not the fastest build. The same version built from source with
+`gcc -O3` encoded 7 to 35% faster than the package on the CPUs tested. This is go-flac
+v1.6.0 against that build, over the same three recordings:
+
+| CPU | Encoding | Decoding |
+| --- | ---: | ---: |
+| i7-1260P | +8% to +24% | +5% to +25% |
+| i5-7260U | +10% to +23% | -2% to +22% |
+| Cortex-A53 | -25% to -21% | -20% to +10% |
+
+It was not measured on the Cortex-A76.
 
 ### How this was measured
 
@@ -52,7 +66,8 @@ The two 16-bit recordings come out 0.1% and 0.3% larger than with `flac -5`, and
 - **Runs:** whole processes that read a file and send the result to `/dev/null`: a
   small program around `pcm.Encoder` and `pcm.Decoder`, and `flac -5` and `flac -d`.
   They took turns on one core, and the best of five rounds counts (four on the
-  Cortex-A53).
+  Cortex-A53). The faster build of `flac` is a CMake release build with gcc 15, timed
+  the same way in a second session.
 - **Recordings:** the mono one is
   [soundscape.wav](https://github.com/tphakala/birdnet-go/blob/main/soundscape.wav) from
   BirdNET-Go, the stereo ones are subset files 55 and 28 of the
@@ -69,7 +84,7 @@ encoded size over the input size.
 | Encoder | i7-1260P | Cortex-A76 | Ratio |
 | --- | ---: | ---: | ---: |
 | go-flac v1.6.0 | 257 | 98 | 0.8523 |
-| flac 1.5.0 | 189 | 74 | 0.8523 |
+| flac 1.5.0, packaged | 189 | 74 | 0.8523 |
 | SoX | 167 | 62 | 0.8519 |
 | ffmpeg | 135 | 49 | 0.8519 |
 
