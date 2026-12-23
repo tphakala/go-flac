@@ -480,6 +480,21 @@ func TestSeekNumberingWithOneGoodFrame(t *testing.T) {
 	checkSeekFails(t, dec, 5000, flac.ErrTruncatedStream, io.ErrUnexpectedEOF)
 }
 
+// TestSeekNumberingShrunkSource pins that a seek does not learn the numbering from a source
+// that is shorter than when the decoder was built, so a retry lands once it is whole again.
+func TestSeekNumberingShrunkSource(t *testing.T) {
+	const target = 9000
+	stream, offs, samples := numberedStream(t, 100, 4608, oldFormatBlocks, bySample)
+	src := bytes.NewReader(stream)
+	dec := mustDecoder(t, src)
+	src.Reset(stream[:offs[1]])
+	if landed, err := dec.SeekToSample(100); !errors.Is(err, flac.ErrTruncatedStream) {
+		t.Errorf("SeekToSample(100) = (%d, %v), want ErrTruncatedStream", landed, err)
+	}
+	src.Reset(stream)
+	checkMonoSeek(t, dec, target, target, 16, samples[target])
+}
+
 // TestSeekVariableBlockSizeFrames pins that a seek takes the numbers of frames of the
 // variable-blocksize kind for sample numbers without learning them from other frames: one
 // good frame is enough.
