@@ -3,7 +3,6 @@ package meta
 import (
 	"bytes"
 	"encoding/binary"
-	"fmt"
 	"strings"
 
 	flac "github.com/tphakala/go-flac"
@@ -46,8 +45,8 @@ func EncodeVorbisComment(vendor string, comments []string) []byte {
 }
 
 // Comments holds the comments of a VORBIS_COMMENT block as the stream codes them. As strings
-// they could take four times the size of the block: an empty comment is 4 bytes there and 16
-// in a []string. The zero value holds none.
+// they could take several times the size of the block: an empty comment is 4 bytes there, and
+// 16 in a []string on a 64-bit target. The zero value holds none.
 type Comments struct {
 	count int
 	coded []byte // count fields, see cutField
@@ -89,13 +88,18 @@ func cutField(b []byte) (field, rest []byte, ok bool) {
 func parseVorbisComment(body []byte) (vendor string, comments Comments, err error) {
 	vb, r, ok := cutField(body)
 	if !ok || len(r) < 4 {
-		return "", Comments{}, fmt.Errorf("meta: VORBIS_COMMENT ends before its comment count: %w", flac.ErrUnsupported)
+		return "", Comments{}, flac.ErrUnsupported
 	}
 	count, coded := binary.LittleEndian.Uint32(r), r[4:]
+	// The count is checked before it drives the loop. Each comment takes at least the 4 bytes
+	// of its length.
+	if uint64(count) > uint64(len(coded)/4) {
+		return "", Comments{}, flac.ErrUnsupported
+	}
 	r = coded
-	for i := range count {
+	for range count {
 		if _, r, ok = cutField(r); !ok {
-			return "", Comments{}, fmt.Errorf("meta: VORBIS_COMMENT ends in comment %d of %d: %w", i+1, count, flac.ErrUnsupported)
+			return "", Comments{}, flac.ErrUnsupported
 		}
 	}
 	// A copy, so that the rest of the body is not kept with the comments.
