@@ -77,8 +77,8 @@ jobs:
       - name: LPC restore cutover of older arm64 cores (macOS)
         if: runner.os == 'macOS'
         # LPCRestoreNarrow keeps more orders on the scalar kernels on cores without
-        # DOTPROD. The macOS runner is the only arm64 one and has DOTPROD, so no other
-        # run takes that route. -count=1 as above.
+        # DOTPROD. The macOS runner and the Linux one of the arm64 job both have it, so no
+        # other run takes that route. -count=1 as above.
         run: SIMD_DISABLE=dotprod go test -count=1 ./internal/i32
 
       - name: Rice and bitio 32-bit guard (Linux)
@@ -186,6 +186,29 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: go build ./...
+
+  arm64:
+    name: Kernels (linux, arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      # The macOS runner executes the arm64 kernels as well, but the tests that put a slice
+      # next to a page that faults need Linux, and the fuzz job below runs on amd64. The Rice
+      # reader parses untrusted bytes, so its kernel gets both here.
+      - name: Test the kernels
+        run: go test ./internal/...
+      - name: Fuzz Rice reader
+        run: go test -run='^$' -fuzz='^FuzzReadRice$' -fuzztime=15s ./internal/bitio
+      - name: Fuzz Rice writer
+        run: go test -run='^$' -fuzz='^FuzzWriteRice$' -fuzztime=15s ./internal/bitio
+      - name: Fuzz LPC integer kernel
+        run: go test -run='^$' -fuzz='^FuzzI32LPC$' -fuzztime=15s ./internal/i32
 
   fuzz:
     name: Fuzz smoke

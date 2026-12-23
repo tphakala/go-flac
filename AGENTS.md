@@ -131,7 +131,7 @@ task hooks:install   # point git at .githooks
 task check           # build, vet, lint, race tests
 ```
 
-Run `task check` before pushing. The race-instrumented `pcm` suite (corpus re-encode plus libFLAC cross-validation, LPC at levels 3 to 8) is slow; CI runs it with `-timeout 20m`, and a local run may need the same. The `.githooks` pre-commit runs gofmt and `golangci-lint --fix`; pre-push runs build and vet only and leaves the race suite to CI and `task check`. CI additionally runs tests on Linux, macOS and Windows, the scalar-fallback parity run, the 386 Rice and bitio run, build for linux, darwin and windows on amd64 and arm64, the fuzz smoke job, govulncheck and OpenSSF Scorecard.
+Run `task check` before pushing. The race-instrumented `pcm` suite (corpus re-encode plus libFLAC cross-validation, LPC at levels 3 to 8) is slow; CI runs it with `-timeout 20m`, and a local run may need the same. The `.githooks` pre-commit runs gofmt and `golangci-lint --fix`; pre-push runs build and vet only and leaves the race suite to CI and `task check`. CI additionally runs tests on Linux, macOS and Windows, the `internal` tests and a kernel fuzz smoke on linux/arm64, the scalar-fallback parity run, the 386 Rice and bitio run, build for linux, darwin and windows on amd64 and arm64, the fuzz smoke job, govulncheck and OpenSSF Scorecard.
 
 ## Conventions
 
