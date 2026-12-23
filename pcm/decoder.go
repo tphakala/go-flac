@@ -673,10 +673,13 @@ func (d *Decoder) learnNumbering() error {
 			return err
 		}
 	}
+	// A probe that gives up, at its largest window or on the budget, does not show that no
+	// other good frame is left.
+	gaveUp := d.scanBudget < 0 || d.probeOff+int64(len(d.probeBuf)) < d.streamEnd
 	switch {
 	case err == nil && d.probeFrame.Number >= num+uint64(step):
 		step = 1
-	case err != nil && (num > 0 || d.scanBudget < 0): // number 0 is sample 0 either way
+	case err != nil && (num > 0 || gaveUp): // the only good frame: number 0 is sample 0 either way
 		return fmt.Errorf("go-flac/pcm: SeekToSample: too few good frames to tell how they are numbered: %w", err)
 	}
 	d.nominalBlock, d.learned = step, true

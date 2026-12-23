@@ -182,6 +182,21 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 	}
 }
 
+// wideMonoStream builds a 32-bit mono stream from frames of rangeFrameSamples samples.
+// minBlock and maxBlock go into STREAMINFO as they are.
+func wideMonoStream(t *testing.T, minBlock, maxBlock int, frames ...[]byte) []byte {
+	t.Helper()
+	si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 32, TotalSamples: uint64(len(frames)) * rangeFrameSamples}
+	var b bytes.Buffer
+	if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, minBlock, maxBlock, 0, 1<<24-1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range frames {
+		b.Write(f)
+	}
+	return b.Bytes()
+}
+
 // TestSeekLearnsFromFrameLargerThanProbeWindow pins that a frame that does not fit the
 // probe window still shows how the frames are numbered, as the first frame and as the
 // second.
@@ -197,15 +212,7 @@ func TestSeekLearnsFromFrameLargerThanProbeWindow(t *testing.T) {
 		{"second frame, sample numbers", block, 2 * block, [][]byte{small(0), oversizedFrame(block), small(2 * block)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 32, TotalSamples: 3 * block}
-			var b bytes.Buffer
-			if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, c.minBlock, c.maxBlock, 0, 1<<24-1)); err != nil {
-				t.Fatal(err)
-			}
-			for _, f := range c.frames {
-				b.Write(f)
-			}
-			dec := mustDecoder(t, bytes.NewReader(b.Bytes()))
+			dec := mustDecoder(t, bytes.NewReader(wideMonoStream(t, c.minBlock, c.maxBlock, c.frames...)))
 			checkMonoSeek(t, dec, 2*block+3, 2*block+3, 32, 503)
 		})
 	}
@@ -229,16 +236,12 @@ func (f *failBlockAt) Read(p []byte) (int, error) {
 // returned as it is and leaves no guess behind for the retry.
 func TestSeekLearningSourceError(t *testing.T) {
 	const block = rangeFrameSamples
-	si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 32, TotalSamples: 3 * block}
-	var b bytes.Buffer
-	if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, block, 2*block, 0, 1<<24-1)); err != nil {
-		t.Fatal(err)
-	}
-	b.Write(rangeTestFrame(0, rangeTestSamples(0)))
-	second := int64(b.Len())
-	b.Write(oversizedFrame(block)) // too large for a probe, so the bit reader reads it
-	b.Write(rangeTestFrame(2*block, rangeTestSamples(500)))
-	src := &failBlockAt{Reader: bytes.NewReader(b.Bytes()), off: second}
+	stream := wideMonoStream(t, block, 2*block,
+		rangeTestFrame(0, rangeTestSamples(0)),
+		oversizedFrame(block), // too large for a probe, so the bit reader reads it
+		rangeTestFrame(2*block, rangeTestSamples(500)))
+	second := len(truncateAtFrameBoundary(t, stream, 1))
+	src := &failBlockAt{Reader: bytes.NewReader(stream), off: int64(second)}
 	dec := mustDecoder(t, src)
 	const target = 2*block + 3
 	if landed, err := dec.SeekToSample(target); !errors.Is(err, errSourceIO) {
@@ -246,6 +249,20 @@ func TestSeekLearningSourceError(t *testing.T) {
 	}
 	src.off = 0
 	checkMonoSeek(t, dec, target, target, 32, 503)
+}
+
+// TestSeekNumberingUnknownPastProbeWindow pins that a seek does not guess the numbering
+// when good frames may follow a damaged one that no probe window reaches the end of.
+func TestSeekNumberingUnknownPastProbeWindow(t *testing.T) {
+	const block, target = rangeFrameSamples, 3000
+	stream, offs, _ := numberedStream(t, block, 2*block, slices.Repeat([]int{block}, 1000), bySample)
+	damaged := oversizedFrame(block)
+	damaged[len(damaged)-1] ^= 1
+	stream = slices.Replace(stream, offs[1], offs[2], damaged...)
+	landed, err := mustDecoder(t, bytes.NewReader(stream)).SeekToSample(target)
+	if !errors.Is(err, flac.ErrCRCMismatch) {
+		t.Fatalf("SeekToSample(%d) = (%d, %v), want ErrCRCMismatch", target, landed, err)
+	}
 }
 
 // TestSeekPastDamagedFrameLargerThanWindow pins that a seek lands on the frame after a
@@ -436,11 +453,15 @@ func TestSeekLearnsFrameNumbering(t *testing.T) {
 	}
 }
 
-// TestSeekUnknownNumberingReportsCause pins that a seek that has only one good frame to
-// learn the numbering from reports what follows that frame.
-func TestSeekUnknownNumberingReportsCause(t *testing.T) {
+// TestSeekNumberingWithCutSecondFrame pins what a seek does when the source ends inside
+// the second frame. Number 0 is sample 0 however the frames are numbered, so the first
+// frame is still found; with any other number the seek reports what follows that frame.
+func TestSeekNumberingWithCutSecondFrame(t *testing.T) {
+	stream, _, samples := numberedStream(t, 100, 4608, []int{4608, 2304}, byIndex)
+	checkMonoSeek(t, mustDecoder(t, bytes.NewReader(stream[:len(stream)-3])), 100, 100, 16, samples[100])
+
 	fromSeven := func(i, _ int) uint64 { return uint64(i) + 7 }
-	stream, _, _ := numberedStream(t, 100, 4608, []int{4608, 2304}, fromSeven)
+	stream, _, _ = numberedStream(t, 100, 4608, []int{4608, 2304}, fromSeven)
 	dec := mustDecoder(t, bytes.NewReader(stream[:len(stream)-3]))
 	checkSeekFails(t, dec, 5000, flac.ErrTruncatedStream, io.ErrUnexpectedEOF)
 }
