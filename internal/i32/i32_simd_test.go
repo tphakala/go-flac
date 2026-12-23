@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 )
 
@@ -58,5 +59,29 @@ func TestLPCResidualEncodeDispatch_ParityWithGo(t *testing.T) {
 			}
 		}
 		check(len(samples), 12)
+	}
+}
+
+// TestLPCResidualEncodeDispatch_Gate checks that the dispatcher runs the kernel with the
+// CPU gate on and only Go with it off. Both give the same output, so it calls them in
+// place, which LPCResidualEncode does not allow: the Go loop then predicts from residuals
+// it has just written, while a kernel loads a whole block before it stores one.
+func TestLPCResidualEncodeDispatch_Gate(t *testing.T) {
+	saved := *encodeGate
+	if !saved {
+		t.Skip("no SIMD residual kernel on this CPU")
+	}
+	t.Cleanup(func() { *encodeGate = saved })
+	samples := make([]int32, 100)
+	fillLPCSamples(samples)
+	inGo := slices.Clone(samples)
+	lpcResidualEncodeGo(inGo, inGo, lpcAllocCoeffs, 12)
+	for _, gate := range []bool{true, false} {
+		*encodeGate = gate
+		got := slices.Clone(samples)
+		lpcResidualEncodeI32(got, got, lpcAllocCoeffs, 12)
+		if ranGo := slices.Equal(got, inGo); ranGo == gate {
+			t.Errorf("gate=%v: dispatcher ran Go = %v", gate, ranGo)
+		}
 	}
 }

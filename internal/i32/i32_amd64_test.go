@@ -9,6 +9,9 @@ import (
 	"github.com/tphakala/simd/cpu"
 )
 
+// encodeGate is the variable lpcResidualEncodeI32 gates its kernel on.
+var encodeGate = &hasAVX2
+
 // fillDiffSrc fills src with values that exercise the sign bit and force the
 // residual to wrap int32 at the extremes, so a kernel that handled overflow
 // differently than Go would be caught.
