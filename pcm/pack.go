@@ -165,11 +165,14 @@ func deinterleaveSamplesGeneric(ch [][]int32, src []byte, blockSize, nch, bytesP
 // into the neighboring sample's bytes. The shifts and PutUint64 are value-based
 // and little-endian on every architecture, so the bytes are identical to the
 // scalar store on all hosts, not only little-endian ones.
+//
+// In this form of the loop the loads need no bounds checks on 64-bit targets. One that
+// moves both slices forward needs none on any target, but is slower on most.
 func packLE16Mono(dst []byte, src []int32, n int) {
 	dst = dst[:2*n]
 	src = src[:n]
 	i := 0
-	for ; i+4 <= n; i += 4 {
+	for ; i < len(src)-3; i += 4 {
 		w := uint64(uint16(src[i])) | uint64(uint16(src[i+1]))<<16 |
 			uint64(uint16(src[i+2]))<<32 | uint64(uint16(src[i+3]))<<48
 		binary.LittleEndian.PutUint64(dst[2*i:], w)
@@ -179,66 +182,27 @@ func packLE16Mono(dst []byte, src []int32, n int) {
 	}
 }
 
-// packLE16Stereo interleaves left[:n] and right[:n] as little-endian int16 pairs
-// (L0,R0,L1,R1,...) into dst, two stereo frames per 64-bit store, with a 32-bit
-// store for a final odd frame. It is the exact inverse of deinterleave16Stereo and
-// the widened analogue of appendPacked's scalar 16-bit stereo store. dst must hold
-// at least 4*n bytes. The uint16 casts truncate before widening for the same
-// sign-bleed reason as packLE16Mono, so output matches the scalar store on all
-// architectures.
-func packLE16Stereo(dst []byte, left, right []int32, n int) {
-	dst = dst[:4*n]
-	left = left[:n]
-	right = right[:n]
-	i := 0
-	for ; i+2 <= n; i += 2 {
-		w := uint64(uint16(left[i])) | uint64(uint16(right[i]))<<16 |
-			uint64(uint16(left[i+1]))<<32 | uint64(uint16(right[i+1]))<<48
-		binary.LittleEndian.PutUint64(dst[4*i:], w)
-	}
-	for ; i < n; i++ {
-		binary.LittleEndian.PutUint32(dst[4*i:], uint32(uint16(left[i]))|uint32(uint16(right[i]))<<16)
-	}
-}
-
 // packLE24Mono writes src[:n] as n consecutive little-endian 24-bit samples into
-// dst, two samples per packLE24Pair and an odd last one byte by byte. It is the
-// widened analogue of appendPacked's scalar 24-bit store. dst must hold at least 3*n
-// bytes.
+// dst, four samples per three 32-bit stores, then finishes the remainder byte by
+// byte. It is the widened analogue of appendPacked's scalar 24-bit store. dst must
+// hold at least 3*n bytes. The masks and shifts drop the bits above the 24th, so a
+// negative sample does not sign-extend into its neighbour. A 64-bit store is not used,
+// because it is slower on 32-bit x86.
 func packLE24Mono(dst []byte, src []int32, n int) {
 	dst = dst[:3*n]
 	src = src[:n]
 	i := 0
-	for ; i+2 <= n; i += 2 {
-		packLE24Pair(dst[3*i:], src[i], src[i+1])
+	for ; i < len(src)-3; i += 4 { // the form of packLE16Mono
+		out := dst[3*i:][:12]
+		b, c := uint32(src[i+1]), uint32(src[i+2])
+		binary.LittleEndian.PutUint32(out, uint32(src[i])&0xFFFFFF|b<<24)
+		binary.LittleEndian.PutUint32(out[4:], b>>8&0xFFFF|c<<16)
+		binary.LittleEndian.PutUint32(out[8:], c>>16&0xFF|uint32(src[i+3])<<8)
 	}
-	if i < n {
+	for ; i < n; i++ {
 		v := uint32(src[i])
 		dst[3*i] = byte(v)
 		dst[3*i+1] = byte(v >> 8)
 		dst[3*i+2] = byte(v >> 16)
 	}
-}
-
-// packLE24Stereo interleaves left[:n] and right[:n] as little-endian 24-bit pairs
-// (L0,R0,L1,R1,...) into dst, one packLE24Pair per stereo frame. dst must hold at
-// least 6*n bytes.
-func packLE24Stereo(dst []byte, left, right []int32, n int) {
-	dst = dst[:6*n]
-	left = left[:n]
-	right = right[:n]
-	for i := range left {
-		packLE24Pair(dst[6*i:], left[i], right[i])
-	}
-}
-
-// packLE24Pair writes the low 24 bits of a and then of b, little-endian, into
-// dst[:6]. One 32-bit and one 16-bit store cover the 6 bytes exactly, so nothing
-// past them is written. A 64-bit store is not used: on 32-bit x86 it was slower than
-// writing byte by byte. The mask on a and the left shift of b drop the bits above
-// the 24th, so a negative sample does not sign-extend into its neighbour.
-func packLE24Pair(dst []byte, a, b int32) {
-	dst = dst[:6]
-	binary.LittleEndian.PutUint32(dst, uint32(a)&0xFFFFFF|uint32(b)<<24)
-	binary.LittleEndian.PutUint16(dst[4:], uint16(uint32(b)>>8))
 }

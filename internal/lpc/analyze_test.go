@@ -38,6 +38,26 @@ func TestTukeyWindow(t *testing.T) {
 	}
 }
 
+// TestTukeyWindowBits pins the last bit of every weight. An edit that only rounds in
+// another order changes the LPC coefficients of some blocks, and so the encoded bytes.
+func TestTukeyWindowBits(t *testing.T) {
+	alpha := 0.5
+	for _, n := range []int{2, 3, 8, 16, 577, 1000, 4096, 4608} {
+		last := float64(n - 1)
+		for i, got := range TukeyWindow(n, alpha) {
+			x, want := float64(i), 1.0
+			if x < alpha*last/2 {
+				want = 0.5 * (1 + math.Cos(math.Pi*(2*x/(alpha*last)-1)))
+			} else if x > last*(1-alpha/2) {
+				want = 0.5 * (1 + math.Cos(math.Pi*(2*x/(alpha*last)-2/alpha+1)))
+			}
+			if math.Float64bits(got) != math.Float64bits(want) {
+				t.Errorf("n=%d: weight %d is %v, want %v", n, i, got, want)
+			}
+		}
+	}
+}
+
 func TestTukeyWindowEdgeCases(t *testing.T) {
 	if got := TukeyWindow(1, 0.5); len(got) != 1 || got[0] != 1 {
 		t.Fatalf("n=1: got %v, want [1]", got)

@@ -162,111 +162,31 @@ func TestDeinterleave24MatchesGeneric(t *testing.T) {
 	}
 }
 
-// scalarPack16 is the byte-exact reference the widened 16-bit stores must match:
-// each int32 sample is truncated to its low 16 bits and emitted little-endian, the
-// same bytes appendPacked's generic scalar store produces. Interleaves nch channels
-// per inter-channel sample.
-func scalarPack16(ch [][]int32, n int) []byte {
-	nch := len(ch)
-	out := make([]byte, 2*n*nch)
-	idx := 0
-	for i := range n {
-		for c := range nch {
-			v := uint16(ch[c][i])
-			out[idx] = byte(v)
-			out[idx+1] = byte(v >> 8)
-			idx += 2
-		}
-	}
-	return out
-}
-
-// TestPackLE16MonoMatchesScalar pins the widened mono store byte-for-byte against
-// the scalar reference across tail-exercising block sizes, with samples that span
-// the signed range. Deleting the widened 64-bit store body (leaving only the
-// scalar tail) keeps this green; deleting the uint16() truncation cast reddens it
-// on the negative-sample cases below.
-func TestPackLE16MonoMatchesScalar(t *testing.T) {
-	for _, n := range []int{0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 63, 64, 65, 255, 256, 4095, 4096, 4097} {
-		src := make([]int32, n)
-		for i := range n {
-			src[i] = int32(int16(uint16(i*131 + 7))) // spans negatives via int16 wrap
-		}
-		want := scalarPack16([][]int32{src}, n)
-		got := make([]byte, 2*n)
-		packLE16Mono(got, src, n)
-		if !bytes.Equal(got, want) {
-			t.Fatalf("n=%d: widened mono store bytes differ from scalar reference", n)
-		}
-	}
-}
-
-// TestPackLE16StereoMatchesScalar pins the widened stereo store against the scalar
-// reference. Distinct scrambled left/right values per index catch a channel swap
-// or a shared-lane bug; the sizes exercise the 32-bit odd-frame tail.
-func TestPackLE16StereoMatchesScalar(t *testing.T) {
-	for _, n := range []int{0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 63, 64, 65, 255, 256, 4095, 4096, 4097} {
-		left := make([]int32, n)
-		right := make([]int32, n)
-		for i := range n {
-			left[i] = int32(int16(uint16(i*29 + 3)))
-			right[i] = int32(int16(uint16(i*0x9E37 + 101))) // scrambled, distinct from left
-		}
-		want := scalarPack16([][]int32{left, right}, n)
-		got := make([]byte, 4*n)
-		packLE16Stereo(got, left, right, n)
-		if !bytes.Equal(got, want) {
-			t.Fatalf("n=%d: widened stereo store bytes differ from scalar reference", n)
-		}
-	}
-}
-
-// TestPackLE16NegativeTruncation is the explicit sign-bleed guard: negative int32
-// samples must truncate to their low 16 bits, not sign-extend across neighbors.
-// Removing the uint16() cast in packLE16Mono/packLE16Stereo turns this red because
-// the sign extension of one lane bleeds into the widened word's other lanes.
-func TestPackLE16NegativeTruncation(t *testing.T) {
-	mono := []int32{-1, -2, -3, -4, -5}
-	wantMono := scalarPack16([][]int32{mono}, len(mono))
-	gotMono := make([]byte, 2*len(mono))
-	packLE16Mono(gotMono, mono, len(mono))
-	if !bytes.Equal(gotMono, wantMono) {
-		t.Fatalf("mono negatives: got % x, want % x", gotMono, wantMono)
-	}
-
-	left := []int32{-1, -100, -32768, 32767, -3}
-	right := []int32{-2, 12345, -1, -32768, 4}
-	wantStereo := scalarPack16([][]int32{left, right}, len(left))
-	gotStereo := make([]byte, 4*len(left))
-	packLE16Stereo(gotStereo, left, right, len(left))
-	if !bytes.Equal(gotStereo, wantStereo) {
-		t.Fatalf("stereo negatives: got % x, want % x", gotStereo, wantStereo)
-	}
-}
-
-// TestAppendPacked24MatchesScalar pins the 3-byte case of appendPacked, on top of a
-// non-empty prefix, for the widened mono and stereo stores and the byte loop. The
-// samples use all 32 bits, so bits that leak from one sample into the next show up,
-// and the channels differ, so a swap does too.
-func TestAppendPacked24MatchesScalar(t *testing.T) {
+// TestAppendPackedMatchesScalar pins appendPacked at every sample width, on top of a
+// non-empty prefix, for mono, stereo and the byte loops. The samples use all 32 bits, so
+// bits that leak from one sample into the next show up, and the channels differ, so a
+// swap does too.
+func TestAppendPackedMatchesScalar(t *testing.T) {
 	prefix := []byte{0xDE, 0xAD, 0xBE, 0xEF, 0x55}
-	for _, nch := range []int{1, 2, 3} {
-		for _, n := range []int{0, 1, 2, 3, 4, 5, 4095, 4096, 4097} {
-			fr := &frame.Frame{BlockSize: n, Channels: make([][]int32, nch)}
-			for c := range fr.Channels {
-				fr.Channels[c] = make([]int32, n)
-			}
-			samples := make([]int32, 0, n*nch)
-			for i := range n {
-				for c := range nch {
-					v := int32(uint32(i*nch+c+1) * 0x9E3779B1) // scrambled, about half of them negative
-					fr.Channels[c][i] = v
-					samples = append(samples, v)
+	for bytesPS := 1; bytesPS <= 4; bytesPS++ {
+		for _, nch := range []int{1, 2, 3} {
+			for _, n := range []int{0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65, 4095, 4096, 4097} {
+				fr := &frame.Frame{BlockSize: n, Channels: make([][]int32, nch)}
+				for c := range fr.Channels {
+					fr.Channels[c] = make([]int32, n)
 				}
-			}
-			want := append(bytes.Clone(prefix), packLE(samples, 24)...)
-			if got := appendPacked(bytes.Clone(prefix), fr, 3); !bytes.Equal(got, want) {
-				t.Errorf("channels=%d n=%d: packed bytes differ from the scalar reference", nch, n)
+				samples := make([]int32, 0, n*nch)
+				for i := range n {
+					for c := range nch {
+						v := int32(uint32(i*nch+c+1) * 0x9E3779B1) // scrambled, about half of them negative
+						fr.Channels[c][i] = v
+						samples = append(samples, v)
+					}
+				}
+				want := append(bytes.Clone(prefix), packLE(samples, 8*bytesPS)...)
+				if got := appendPacked(bytes.Clone(prefix), fr, bytesPS); !bytes.Equal(got, want) {
+					t.Errorf("%d bytes per sample, channels=%d n=%d: packed bytes differ from the scalar reference", bytesPS, nch, n)
+				}
 			}
 		}
 	}

@@ -14,10 +14,11 @@ simple high-level PCM streaming API. The encoder hot paths are SIMD-accelerated
 (AVX2 on amd64, NEON on arm64) with a pure-Go fallback, so the library still
 builds and runs on every Go target; the SIMD kernels are bit-identical to the
 scalar path, so encoded output is byte-for-byte the same with or without SIMD.
-The integer kernels live in-tree under internal/i32; the
+Most integer kernels live in-tree under internal/i32; the
 [github.com/tphakala/simd](https://github.com/tphakala/simd) module supplies CPU
-feature detection, LPC autocorrelation, and CRC-16, and brings one transitive
-dependency, golang.org/x/sys (golang.org/x/arch in go.mod is used by tests only).
+feature detection, LPC windowing and autocorrelation, 16- and 24-bit stereo output
+packing, and CRC-16, and brings one transitive dependency, golang.org/x/sys
+(golang.org/x/arch in go.mod is used by tests only).
 
 It is the FLAC member of a family of pure-Go audio libraries that also covers
 [WAV](https://github.com/tphakala/go-wav),
@@ -58,8 +59,7 @@ decorrelation (independent, left-side, right-side, mid-side), and the 0-8
 compression-level API. Levels 0-2 use fixed predictors; levels 3-8 add quantized
 LPC with deeper residual-partition search.
 Depths up to 24 bps run an int32 path; depths 25-32 bps run a dedicated int64
-path (encoder and decoder), and the int32 output for <= 24 bps is byte-identical
-to before the wide-depth work. The encoder is allocation-light: a per-encoder
+path (encoder and decoder). The encoder is allocation-light: a per-encoder
 reusable scratch buffer keeps steady-state per-block heap allocations near zero.
 
 `SeekToSample` is sample-accurate and requires an io.Seeker; it returns
@@ -248,13 +248,13 @@ encoded size over input size:
 
 | Encoder | amd64 (i7-1260P) | arm64 (Cortex-A76) | Compression ratio |
 | ------- | ---------------: | -----------------: | :---------------: |
-| go-flac |        229 MB/s  |          85 MB/s   |      0.8523       |
+| go-flac |        257 MB/s  |          98 MB/s   |      0.8523       |
 | libFLAC |        189 MB/s  |          74 MB/s   |      0.8523       |
 | SoX     |        167 MB/s  |          62 MB/s   |      0.8519       |
 | ffmpeg  |        135 MB/s  |          49 MB/s   |      0.8519       |
 
 go-flac matches libFLAC's compression ratio and is faster than the flac 1.5.0 that
-Ubuntu and Debian package: by 21% and 15% here, and by 26% and 15% on stereo music.
+Ubuntu and Debian package: by 36% and 32% here, and by 48% and 38% on stereo music.
 This is the code after v1.5.0, which reaches 157 and 51 MB/s. Numbers vary with
 hardware and input, so re-run the script to reproduce them on your own machine.
 

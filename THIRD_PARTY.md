@@ -42,15 +42,17 @@ not a copy.
 - github.com/tphakala/simd (MIT, same author): the int32 SIMD kernels that back the
   encoder's hot paths (fixed-predictor residuals, quantized-LPC residual evaluation,
   stereo decorrelation) were developed in this sibling project and are vendored into
-  internal/i32, so the codec owns its integer hot path end-to-end. They dispatch to
-  AVX2 (amd64) / NEON (arm64) kernels at runtime with a pure-Go fallback on other
-  CPUs and short inputs; every kernel is bit-identical to the scalar path, so the
-  encoded stream is byte-for-byte the same with or without SIMD (the rice/lpc parity
-  tests assert this on both the SIMD and pure-Go paths). The LPC restore kernels on
-  the decode side, and the Rice cost and absolute-sum kernels of the encoder, were
-  written for go-flac and are not part of the vendored set.
+  internal/i32, so the codec owns its integer hot path, except for the packing of 16-
+  and 24-bit stereo output (next item). They dispatch to AVX2 (amd64) / NEON (arm64)
+  kernels at runtime with a pure-Go fallback on other CPUs and short inputs; every
+  kernel is bit-identical to the scalar path, so the encoded stream is byte-for-byte
+  the same with or without SIMD (the rice/lpc parity tests assert this on both the SIMD
+  and pure-Go paths). The LPC restore kernels on the decode side, and the Rice cost and
+  absolute-sum kernels of the encoder, were written for go-flac and are not part of the
+  vendored set.
 - github.com/tphakala/simd also remains a normal module dependency for the parts
   that did not move in-tree: simd/cpu (CPU feature detection, used by the vendored
-  kernels' dispatch), simd/f64 (LPC autocorrelation), and simd/crc (FLAC CRC-16).
-  The only transitive dependency of the shipped code is golang.org/x/sys.
-  golang.org/x/arch is listed in go.mod because a test imports simd/asmcheck.
+  kernels' dispatch), simd/f64 (LPC windowing and autocorrelation), simd/i32 (stereo
+  output packing), and simd/crc (FLAC CRC-16). The only transitive dependency of the
+  shipped code is golang.org/x/sys. golang.org/x/arch is listed in go.mod because a
+  test imports simd/asmcheck.

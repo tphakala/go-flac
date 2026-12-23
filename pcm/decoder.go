@@ -12,6 +12,7 @@ import (
 	"github.com/tphakala/go-flac/internal/bitio"
 	"github.com/tphakala/go-flac/internal/frame"
 	"github.com/tphakala/go-flac/internal/meta"
+	simdi32 "github.com/tphakala/simd/i32"
 )
 
 // Decoder decodes a FLAC stream into interleaved little-endian PCM, right-aligned at
@@ -924,16 +925,15 @@ func appendPacked(dst []byte, fr *frame.Frame, bytesPS int) []byte {
 			}
 		}
 	case 2:
-		// 16-bit PCM (CD audio, the common capture path) takes widened 64-bit
-		// stores for mono and stereo, mirroring the widened loads in
-		// deinterleaveSamples; every other channel count uses the scalar store.
-		// The widened paths are byte-identical to the scalar store on all hosts.
+		// Mono takes the widened stores in pack.go, stereo a simd kernel, and other
+		// channel counts the scalar store. All of them drop the bits above the sample
+		// width, so the bytes are the same on all hosts.
 		switch nch {
 		case 1:
 			// The helper fills dst[idx:] for the whole block; idx is not read again.
 			packLE16Mono(dst[idx:], fr.Channels[0], fr.BlockSize)
 		case 2:
-			packLE16Stereo(dst[idx:], fr.Channels[0], fr.Channels[1], fr.BlockSize)
+			simdi32.Interleave2Int16LE(dst[idx:], fr.Channels[0], fr.Channels[1])
 		default:
 			for i := range fr.BlockSize {
 				for ch := range nch {
@@ -945,12 +945,12 @@ func appendPacked(dst []byte, fr *frame.Frame, bytesPS int) []byte {
 			}
 		}
 	case 3:
-		// As in the 16-bit case, with the stores packLE24Pair describes.
+		// As in the 16-bit case.
 		switch nch {
 		case 1:
 			packLE24Mono(dst[idx:], fr.Channels[0], fr.BlockSize)
 		case 2:
-			packLE24Stereo(dst[idx:], fr.Channels[0], fr.Channels[1], fr.BlockSize)
+			simdi32.Interleave2Int24LE(dst[idx:], fr.Channels[0], fr.Channels[1])
 		default:
 			for i := range fr.BlockSize {
 				for ch := range nch {

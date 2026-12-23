@@ -67,6 +67,10 @@ linters:
           sizeThreshold: 128
         ruleguard:
           rules: "rules/*.go"
+          # Without this a rule file that does not load is skipped without a message.
+          # Run "golangci-lint cache clean" after a change to a rule file: the cache
+          # does not notice it and keeps the old results.
+          failOn: all
     revive:
       rules:
         - name: unused-parameter

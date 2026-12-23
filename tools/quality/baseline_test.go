@@ -14,7 +14,8 @@ import (
 // TestBaseline encodes every corpus signal at every level, checks that the result
 // decodes to the input, and compares its size and hash with testdata/baseline.json.
 // Any difference fails, in either direction: the encoder is deterministic and gives
-// the same bytes on every platform. QUALITY_RECORD=1 rewrites the baseline instead.
+// the same bytes for this corpus on every platform. QUALITY_RECORD=1 rewrites the
+// baseline instead.
 func TestBaseline(t *testing.T) {
 	got := make(map[string]encoded, len(corpus)*(maxLevel+1)+1)
 	add := func(c *codec, in *clip, level int) {
