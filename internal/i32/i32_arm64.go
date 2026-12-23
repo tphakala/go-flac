@@ -133,18 +133,70 @@ const maxScalarRestoreOrder = 0
 //	order  4: 2125 / 2883    order  8: 3338 / 2860    order 12: 4975 / 3153
 //
 // Order 6 is the closest call: 2.5% here and 3.8% at 4096 samples.
-const maxScalarRestoreOrderNarrow = 5
+//
+// DOTPROD stands for the core generation: the cores without it that were measured, the
+// Cortex-A53 (Raspberry Pi 3) and the Cortex-A72 (Raspberry Pi 4), take much longer for the
+// NEON kernel's multiplies. Cortex-A53, the same columns:
+//
+//	order  5: 13767 / 20028    order  8: 18018 / 19945    order 11: 25853 / 24646
+//	order  6: 14473 / 20025    order  9: 20890 / 24676    order 12: 30117 / 24552
+//	order  7: 17341 / 20016    order 10: 21596 / 24667
+//
+// Cortex-A72:
+//
+//	order  5: 3938 / 6105    order  8: 5606 / 6063    order 11: 8894 / 7484
+//	order  6: 4513 / 6101    order  9: 6169 / 7524    order 12: 10033 / 7464
+//	order  7: 5062 / 6088    order 10: 7272 / 7508
+//
+// A CPU whose features cannot be detected gets the value for older cores, which costs time
+// but not correctness.
+var maxScalarRestoreOrderNarrow = func() int {
+	if cpu.ARM64.DOTPROD {
+		return narrowOrderDOTPROD
+	}
+	return narrowOrderOlder
+}()
 
+const (
+	narrowOrderDOTPROD = 5
+	narrowOrderOlder   = 10
+)
+
+// A routing ceiling above what lpcRestoreGoNarrow handles would not compile.
+const (
+	_ = uint(maxLPCRestoreOrder - narrowOrderDOTPROD)
+	_ = uint(maxLPCRestoreOrder - narrowOrderOlder)
+)
+
+// lpcResidualBlock is the number of outputs lpcResidualEncodeNEON computes at a time.
+const lpcResidualBlock = 8
+
+// lpcResidualEncodeI32 dispatches the quantized-LPC encode FIR.
 func lpcResidualEncodeI32(res, samples, coeffs []int32, shift uint) {
-	if hasNEON && len(res)-len(coeffs) >= minNEONElements {
-		lpcResidualEncodeNEON(res, samples, coeffs, shift)
+	// The kernel takes its taps in groups of 4. It starts where the padded order has its
+	// whole history, and the outputs in front of that run Go with the warm-up.
+	head := (len(coeffs) + 3) &^ 3
+	if !hasNEON || len(coeffs) > maxLPCRestoreOrder || len(res)-head < lpcResidualBlock {
+		lpcResidualEncodeGo(res, samples, coeffs, shift)
 		return
 	}
-	lpcResidualEncodeGo(res, samples, coeffs, shift)
+	lpcResidualEncodeGo(res[:head], samples[:head], coeffs, shift)
+	var padded [maxLPCRestoreOrder]int32
+	copy(padded[:], coeffs)
+	lpcResidualEncodeNEON(&res[head], &samples[head], len(res)-head, &padded, head/4, shift)
 }
 
+// lpcResidualEncodeNEON writes the n residuals from *res on, for n of at least 8:
+//
+//	res[i] = samples[i] - int32((sum of coeffs[j]*samples[i-1-j] for j < 4*groups) >> shift)
+//
+// res and samples point at the first output, and 4*groups samples have to exist in front of
+// *samples. Coefficients from the order on are 0. groups is 1..8 and shift 0..63. It works in
+// blocks of 8 outputs, and the last block overlaps the one before it, so res must not overlap
+// samples.
+//
 //go:noescape
-func lpcResidualEncodeNEON(res, samples, coeffs []int32, shift uint)
+func lpcResidualEncodeNEON(res, samples *int32, n int, coeffs *[maxLPCRestoreOrder]int32, groups int, shift uint)
 
 // restoreSIMDLanes is the number of taps lpcRestoreNEON sums per vector.
 const restoreSIMDLanes = 4
@@ -195,6 +247,14 @@ func fixedAbsSumsKernel(src []int32, sums *[5]uint64) (orAbs uint32) {
 	return fixedAbsSums32NEON(src, sums)
 }
 
+// fixedAbsSums32NEON adds the magnitudes of the differences of orders 0..4 at src[4:] to sums,
+// which it overwrites. src[:4] is only read as history. len(src)-4 is a multiple of 8 and at
+// least 8. The sums run in 32-bit lanes that are widened after 8 additions, the most that fit:
+// with every |x| below 1<<25 a 4th difference is at most 16*(1<<25-1).
+//
+// orAbs is at least 1<<25 exactly when some |src[i]| with i >= 4 is. The sums are then
+// worthless.
+//
 //go:noescape
 func fixedAbsSums32NEON(src []int32, sums *[5]uint64) (orAbs uint32)
 

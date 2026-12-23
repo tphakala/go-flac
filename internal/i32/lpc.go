@@ -31,15 +31,15 @@ package i32
 // fallback that is the bit-exact source of truth.
 
 // maxLPCShift is the largest shift the kernels handle. A 64-bit accumulator
-// shifted by 63 already saturates to 0 or -1, and the SIMD kernels' emulated
-// arithmetic shift (and x86's shift-count masking) are only correct for counts
-// in [0, 63], so the public functions clamp shift to this value.
+// shifted by 63 already saturates to 0 or -1, and the SIMD kernels read only
+// the low 6 or 8 bits of the count, so they are only correct for counts in
+// [0, 63] and the public functions clamp shift to this value.
 const maxLPCShift = 63
 
-// maxLPCRestoreOrder caps the predictor order the SIMD decode kernels accept. It
-// matches FLAC's maximum LPC order (32) and sizes the stack array lpcRestoreSIMD
-// lays the older taps out in, padded to whole vector groups, so that stays
-// allocation-free. Orders above it fall back to the pure-Go recurrence.
+// maxLPCRestoreOrder caps the predictor order the SIMD restore kernels and the NEON
+// residual kernel accept. It matches FLAC's maximum LPC order (32) and sizes the
+// stack arrays their dispatchers pad the taps to whole vector groups in, so that
+// stays allocation-free. Orders above it run the pure-Go code.
 const maxLPCRestoreOrder = 32
 
 // FirstSIMDRestoreOrder returns the smallest predictor order LPCRestore
@@ -106,7 +106,7 @@ func LPCRestoreNarrowSafe(coeffs []int32, bps, shift uint) bool {
 // shift is the quantization right-shift (FLAC uses 0..31). It is clamped to 63
 // so the result stays consistent across the Go and SIMD paths: a shift of 63 or
 // more of a 64-bit accumulator already yields 0 or -1, and the SIMD kernels'
-// emulated shift is only valid for counts in [0, 63].
+// shifts are only valid for counts in [0, 63].
 func LPCResidualEncode(res, samples, coeffs []int32, shift uint) {
 	n := min(len(res), len(samples))
 	if n == 0 {
@@ -166,11 +166,11 @@ func LPCRestore(out, residual, coeffs []int32, shift uint) {
 // to and including the first restored sample outside bps and can differ after it
 // (FuzzI32LPCNarrow pins this). It has
 // the same n clamp, order == 0 / order >= n copy and aliasing contract as
-// LPCRestore. Orders up to the per-architecture ceiling maxScalarRestoreOrderNarrow
-// run int32 code (lpc_small_narrow.go): the unrolled kernels through
-// maxScalarKernelOrderNarrow and the generic loop lpcRestoreGoNarrow above them.
-// Every other order runs LPCRestore, because no narrow SIMD kernel beat the int64
-// one in measurement.
+// LPCRestore. Orders up to the ceiling maxScalarRestoreOrderNarrow, which is per
+// architecture and on arm64 per core generation, run int32 code
+// (lpc_small_narrow.go): the unrolled kernels through maxScalarKernelOrderNarrow
+// and the generic loop lpcRestoreGoNarrow above them. Every other order runs
+// LPCRestore, because no narrow SIMD kernel beat the int64 one in measurement.
 func LPCRestoreNarrow(out, residual, coeffs []int32, shift uint) {
 	n := min(len(out), len(residual))
 	if n == 0 {

@@ -488,124 +488,92 @@ cumsum_done:
     RET
 
 // func lpcResidualEncodeAVX2(res, samples, coeffs []int32, shift uint)
-// Quantized-LPC encode FIR, vectorized across 8 output samples per iteration:
+// The contract is at the declaration in i32_amd64.go.
 //
-//	res[i] = samples[i] - int32((Σ_j coeffs[j]*samples[i-1-j]) >> shift)
+// Four int64x4 accumulators cover 16 outputs: Y0 and Y1 the even and odd ones of
+// the first 8, Y2 and Y3 those of the next 8. VPMULDQ multiplies the even int32
+// lanes, so the odd outputs load their samples one element further on, which saves
+// a shift per tap.
 //
-// For each tap j the 8-sample window samples[i-1-j..i+6-j] is widened to int64
-// (VPMULDQ on the even int32 lanes, then again on the odd lanes shifted into
-// place) and multiply-accumulated into two int64x4 accumulators: Y0 holds output
-// lanes {0,2,4,6}, Y1 holds {1,3,5,7}. After the tap loop each accumulator is
-// arithmetic-shifted right by shift, then the low 32 bits are recombined into the
-// int32x8 prediction and subtracted from samples[i..i+7].
-//
-// AVX2 has no 64-bit arithmetic shift, so it is emulated as
-// asr(x,s) = ((x XOR 2^63) >>u s) - 2^(63-s), with VPSRLVQ supplying the logical
-// shift by the broadcast count. The first 'order' samples are the verbatim
-// warm-up; the (n-order) mod 8 trailing outputs use a scalar int64 recurrence.
-// The dispatch guarantees order >= 1 and n-order >= 8 (at least one full block).
+// AVX2 has no arithmetic shift of 64-bit lanes and none is needed: a prediction is
+// bits shift..shift+31 of its sum, and for a shift of at most 32 those are bits of
+// the sum itself. A logical shift right puts them in the low half of a lane, a shift
+// left by 32-shift in the high half, and a blend joins the even and the odd outputs.
 TEXT ·lpcResidualEncodeAVX2(SB), NOSPLIT, $0-80
     MOVQ res_base+0(FP), DI
-    MOVQ res_len+8(FP), DX          // n
+    MOVQ res_len+8(FP), R12
     MOVQ samples_base+24(FP), SI
     MOVQ coeffs_base+48(FP), R9
-    MOVQ coeffs_len+56(FP), R10      // order
+    MOVQ coeffs_len+56(FP), R10
+    VPBROADCASTQ shift+72(FP), Y14
+    MOVQ $32, CX
+    SUBQ shift+72(FP), CX
+    VMOVQ CX, X15
+    VPBROADCASTQ X15, Y15            // 32-shift
 
     // warm-up: res[0:order] = samples[0:order]
-    XORQ AX, AX
+    XORL AX, AX
 lpcenc_warmup:
     MOVL (SI)(AX*4), CX
     MOVL CX, (DI)(AX*4)
     INCQ AX
     CMPQ AX, R10
-    JL   lpcenc_warmup
+    JLT  lpcenc_warmup
 
-    LEAQ -4(SI)(R10*4), BX           // winBase = &samples[order-1]
-    LEAQ (DI)(R10*4), DI             // DI = &res[order]
-    SUBQ R10, DX                     // residual count = n - order
-    MOVQ DX, R12
-    SHRQ $3, R12                     // R12 = full 8-blocks (>=1)
-    ANDQ $7, DX
-    MOVQ DX, R13                     // R13 = remaining tail outputs
-
-    // Build the shift constants once. Y8 = broadcast count; Y9 = 2^(63-s)
-    // offset; Y7 = 2^63 bias; Y6 = low-32 mask 0x00000000FFFFFFFF.
-    VPCMPEQD Y10, Y10, Y10           // all ones
-    VPSLLQ   $63, Y10, Y7            // bias = 0x8000000000000000 per qword
-    VPSRLQ   $32, Y10, Y6            // mask = 0x00000000FFFFFFFF per qword
-    MOVQ shift+72(FP), AX
-    VMOVQ AX, X8
-    VPBROADCASTQ X8, Y8              // count vector (shift per qword)
-    MOVQ $63, CX
-    SUBQ AX, CX                      // CX = 63 - shift
-    MOVQ $1, AX
-    SHLQ CX, AX                      // AX = 1 << (63 - shift)
-    VMOVQ AX, X9
-    VPBROADCASTQ X9, Y9              // offset vector
+    MOVQ R10, R8                     // i, the first output of the block
+    LEAQ (R9)(R10*4), R9             // end of coeffs
+    NEGQ R10                         // -order
+    SUBQ $16, R12                    // the last block starts at n-16
 
 lpcenc_block:
-    VPXOR Y0, Y0, Y0                 // acc_even = 0
-    VPXOR Y1, Y1, Y1                 // acc_odd  = 0
-    XORQ R11, R11                    // j = 0
-    MOVQ BX, AX                      // window ptr = winBase - j*4
-lpcenc_tap:
-    VMOVDQU (AX), Y2                 // S = samples[i-1-j .. i+6-j]
-    VPBROADCASTD (R9)(R11*4), Y3     // C = coeffs[j] in all lanes
-    VPMULDQ Y3, Y2, Y5               // Peven = S_even * C  (int64x4, lanes 0,2,4,6)
-    VPSRLQ  $32, Y2, Y4              // bring odd int32 lanes into the low halves
-    VPMULDQ Y3, Y4, Y4               // Podd  = S_odd  * C  (int64x4, lanes 1,3,5,7)
-    VPADDQ  Y5, Y0, Y0               // acc_even += Peven
-    VPADDQ  Y4, Y1, Y1               // acc_odd  += Podd
-    SUBQ $4, AX                      // window for tap j+1 starts one sample earlier
+    LEAQ -4(SI)(R8*4), BX            // &samples[i-1-j]
+    MOVQ R10, R11                    // j-order
+    VPBROADCASTD (R9)(R11*4), Y4
+    VPMULDQ (BX), Y4, Y0             // outputs i+0, 2, 4, 6
+    VPMULDQ 4(BX), Y4, Y1            // outputs i+1, 3, 5, 7
+    VPMULDQ 32(BX), Y4, Y2           // outputs i+8, 10, 12, 14
+    VPMULDQ 36(BX), Y4, Y3           // outputs i+9, 11, 13, 15
     INCQ R11
-    CMPQ R11, R10
-    JL   lpcenc_tap
+    JZ   lpcenc_shift
+lpcenc_tap:
+    SUBQ $4, BX
+    VPBROADCASTD (R9)(R11*4), Y4
+    VPMULDQ (BX), Y4, Y5
+    VPMULDQ 4(BX), Y4, Y6
+    VPMULDQ 32(BX), Y4, Y7
+    VPMULDQ 36(BX), Y4, Y8
+    VPADDQ Y5, Y0, Y0
+    VPADDQ Y6, Y1, Y1
+    VPADDQ Y7, Y2, Y2
+    VPADDQ Y8, Y3, Y3
+    INCQ R11
+    JNZ  lpcenc_tap
 
-    // acc_even: arithmetic shift right by shift, then keep low 32 of each qword.
-    VPXOR   Y7, Y0, Y0               // x XOR bias
-    VPSRLVQ Y8, Y0, Y0               // >>u shift (per lane)
-    VPSUBQ  Y9, Y0, Y0               // - 2^(63-shift)  => arithmetic shift result
-    VPAND   Y6, Y0, Y0               // keep low 32 (even predictions at lanes 0,2,4,6)
-    // acc_odd: same shift, then move low 32 into the high half of each qword.
-    VPXOR   Y7, Y1, Y1
-    VPSRLVQ Y8, Y1, Y1
-    VPSUBQ  Y9, Y1, Y1
-    VPSLLQ  $32, Y1, Y1              // odd predictions at lanes 1,3,5,7
-    VPOR    Y1, Y0, Y0               // pred = int32x8 [p0..p7]
-    VMOVDQU 4(BX), Y2                // samples[i..i+7]
-    VPSUBD  Y0, Y2, Y2               // res = samples - pred
-    VMOVDQU Y2, (DI)
+lpcenc_shift:
+    // Bits shift..shift+31 of every sum: to the low half of the even lanes and to the
+    // high half of the odd ones.
+    VPSRLVQ Y14, Y0, Y0
+    VPSLLVQ Y15, Y1, Y1
+    VPSRLVQ Y14, Y2, Y2
+    VPSLLVQ Y15, Y3, Y3
+    VPBLENDD $0xAA, Y1, Y0, Y0
+    VPBLENDD $0xAA, Y3, Y2, Y2
+    VMOVDQU (SI)(R8*4), Y5
+    VMOVDQU 32(SI)(R8*4), Y6
+    VPSUBD Y0, Y5, Y5
+    VPSUBD Y2, Y6, Y6
+    VMOVDQU Y5, (DI)(R8*4)
+    VMOVDQU Y6, 32(DI)(R8*4)
+    ADDQ $16, R8
+    CMPQ R8, R12
+    JLE  lpcenc_block
 
-    ADDQ $32, BX
-    ADDQ $32, DI
-    DECQ R12
-    JNZ  lpcenc_block
-
-    TESTQ R13, R13
-    JZ    lpcenc_done
-    MOVQ shift+72(FP), CX            // CL = shift for the scalar SARQ
-lpcenc_tail_out:
-    XORQ R8, R8                      // acc = 0 (int64)
-    XORQ R11, R11                    // j = 0
-    MOVQ BX, AX                      // window ptr
-lpcenc_tail_tap:
-    MOVLQSX (AX), DX                 // sign-extend samples[i-1-j]
-    MOVLQSX (R9)(R11*4), SI          // sign-extend coeffs[j] (SI is free after warm-up)
-    IMULQ   SI, DX
-    ADDQ    DX, R8                   // acc += coeffs[j]*samples[i-1-j]
-    SUBQ    $4, AX
-    INCQ    R11
-    CMPQ    R11, R10
-    JL      lpcenc_tail_tap
-    MOVQ R8, AX
-    SARQ CX, AX                      // pred = acc >> shift (arithmetic)
-    MOVL 4(BX), DX                   // samples[i]
-    SUBL AX, DX                      // - pred (low 32)
-    MOVL DX, (DI)
-    ADDQ $4, BX
-    ADDQ $4, DI
-    DECQ R13
-    JNZ  lpcenc_tail_out
+    // The rest is less than a block: one more that overlaps the last.
+    LEAQ 16(R12), CX
+    CMPQ R8, CX
+    JEQ  lpcenc_done
+    MOVQ R12, R8
+    JMP  lpcenc_block
 
 lpcenc_done:
     VZEROUPPER

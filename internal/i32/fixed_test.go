@@ -238,22 +238,26 @@ func TestFixedAbsSumsOverwrites(t *testing.T) {
 }
 
 // TestFixedAbsSumsInRange covers the 32-bit-lane kernels, which only handle
-// samples below 2^25: every split into blocks of 8, eight blocks (the most the
-// AVX2 kernel adds up before widening) and one more, and scalar tails.
+// samples below 2^25: every length of the scalar tail, up to and past two rounds of
+// either kernel (64 samples on amd64, 32 on arm64, the most a lane adds up before it
+// is widened).
 func TestFixedAbsSumsInRange(t *testing.T) {
 	rng := rand.New(rand.NewSource(12))
-	for _, n := range []int{16, 17, 20, 23, 24, 31, 33, 68, 69, 100, 1000, 1024, 1025} {
+	for n := 16; n <= 140; n++ {
+		checkFixedAbsSums(t, randResiduals(rng, n, 25))
+	}
+	for _, n := range []int{1000, 1024, 1025} {
 		checkFixedAbsSums(t, randResiduals(rng, n, 25))
 	}
 }
 
 // TestFixedAbsSumsBoundary checks the limit of the 32-bit lanes. Alternating signs
-// make the 4th difference 16 times the magnitude, so eight vectors add up to
-// 2^32-128 in each lane at 2^25-1 and wrap to 0 at 2^25; 76 samples make nine
-// vectors. A single MinInt32 has to be noticed wherever it is: in the warm-up, in
-// any of the AVX2 kernel's rounds of eight vectors, or in the tail. The other
-// samples are 1 so that every sum it enters leaves the int32 range, the 4th
-// difference that src[0] is part of included.
+// make the 4th difference 16 times the magnitude, so eight additions, a round of
+// either kernel, come to 2^32-128 in each lane at 2^25-1 and wrap to 0 at 2^25; 76
+// samples make nine additions per lane on amd64 and 18 on arm64. A single MinInt32
+// has to be noticed wherever it is: in the warm-up, in any round, or in the tail.
+// The other samples are 1 so that every sum it enters leaves the int32 range, the
+// 4th difference that src[0] is part of included.
 func TestFixedAbsSumsBoundary(t *testing.T) {
 	for _, m := range []int32{1<<25 - 1, 1 << 25} {
 		src := make([]int32, 76)
@@ -263,7 +267,7 @@ func TestFixedAbsSumsBoundary(t *testing.T) {
 		}
 		checkFixedAbsSums(t, src)
 	}
-	src := make([]int32, 145) // 4 warm-up samples, 8+8+1 vectors, 5 in the tail
+	src := make([]int32, 145) // 4 warm-up samples, 17 blocks of 8, 5 in the tail
 	for i := range src {
 		for j := range src {
 			src[j] = 1

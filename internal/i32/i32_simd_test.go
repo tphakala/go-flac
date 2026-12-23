@@ -2,7 +2,12 @@
 
 package i32
 
-import "math"
+import (
+	"fmt"
+	"math"
+	"math/rand"
+	"testing"
+)
 
 // Shared helpers for the architecture-specific SIMD parity tests
 // (i32_amd64_test.go, i32_arm64_test.go).
@@ -23,3 +28,35 @@ func fillPattern(a, b []int32) {
 // paritySizes straddle both SIMD block sizes (4 lanes on NEON, 8 on AVX) so the
 // vector body and the scalar tail are both covered on either architecture.
 var paritySizes = []int{0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 100, 1000, 1023, 1024, 1025}
+
+// TestLPCResidualEncodeDispatch_ParityWithGo runs the dispatcher over every order the
+// kernels take and one more, at every length of the last, overlapping block, and with
+// shifts on both sides of the AVX2 kernel's limit. On arm64 this covers the head in front
+// of the kernel at every remainder of the order. The sums wrap: samples and coefficients
+// are full-range.
+func TestLPCResidualEncodeDispatch_ParityWithGo(t *testing.T) {
+	const guard, sentinel = 8, 0x5A5A5A5A
+	rng := rand.New(rand.NewSource(13))
+	samples := randResiduals(rng, 4096, 32)
+	got, want := make([]int32, len(samples)+guard), make([]int32, len(samples)+guard)
+	for order := 1; order <= maxLPCRestoreOrder+1; order++ {
+		coeffs := randResiduals(rng, order, 32)
+		coeffs[rng.Intn(order)] = math.MinInt32
+		check := func(n int, shift uint) {
+			for i := range n + guard {
+				got[i], want[i] = sentinel, sentinel
+			}
+			lpcResidualEncodeI32(got[:n], samples[:n], coeffs, shift)
+			lpcResidualEncodeGo(want[:n], samples[:n], coeffs, shift)
+			sameI32(t, got[:n+guard], want[:n+guard], func() string {
+				return fmt.Sprintf("order=%d n=%d shift=%d", order, n, shift)
+			})
+		}
+		for _, shift := range []uint{0, 1, 12, 31, 32, 33, 63} {
+			for n := order + 1; n <= order+52; n++ {
+				check(n, shift)
+			}
+		}
+		check(len(samples), 12)
+	}
+}

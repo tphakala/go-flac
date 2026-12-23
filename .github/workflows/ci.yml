@@ -73,6 +73,13 @@ jobs:
           SIMD_DISABLE=all go test -count=1 -timeout 20m ./internal/i32/... ./internal/lpc/... ./internal/frame/... ./pcm/... ./tools/quality/...
           SIMD_DISABLE=avx go test -count=1 ./internal/lpc
 
+      - name: LPC restore cutover of older arm64 cores (macOS)
+        if: runner.os == 'macOS'
+        # LPCRestoreNarrow keeps more orders on the scalar kernels on cores without
+        # DOTPROD. The macOS runner is the only arm64 one and has DOTPROD, so no other
+        # run takes that route. -count=1 as above.
+        run: SIMD_DISABLE=dotprod go test -count=1 ./internal/i32
+
       - name: Rice and bitio 32-bit guard (Linux)
         if: runner.os == 'Linux'
         # The Rice cost accumulator and the bit reader's cursor arithmetic must stay

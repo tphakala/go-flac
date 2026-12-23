@@ -466,102 +466,91 @@ cumsum_neon_loop1:
 cumsum_neon_done:
     RET
 
-// func lpcResidualEncodeNEON(res, samples, coeffs []int32, shift uint)
-// Quantized-LPC encode FIR, vectorized across 4 output samples per iteration:
+// func lpcResidualEncodeNEON(res, samples *int32, n int, coeffs *[maxLPCRestoreOrder]int32, groups int, shift uint)
+// The contract is at the declaration in i32_arm64.go.
 //
-//	res[i] = samples[i] - int32((Σ_j coeffs[j]*samples[i-1-j]) >> shift)
+// Four int64x2 accumulators, V0..V3, cover the 8 outputs of a block. A group of 4
+// taps needs the block's samples 1 to 4 places back. The kernel loads only the 4
+// samples in front (V5) and gets the rest with VEXT from the vectors it has (V6, V7),
+// which then move down by one vector for the next group: one load per group instead
+// of one per tap.
 //
-// For each tap j the 4-sample window samples[i-1-j..i+2-j] is widened to int64
-// (SMLAL on the low two lanes, SMLAL2 on the high two) and multiply-accumulated
-// into two int64x2 accumulators. After the tap loop each accumulator is
-// arithmetic-shifted right by shift (SSHL by the broadcast -shift, NEON's native
-// signed 64-bit shift), the int64 predictions are narrowed back to int32 (XTN /
-// XTN2) and subtracted from samples[i..i+3]. The first 'order' samples are the
-// verbatim warm-up; the (n-order) mod 4 trailing outputs use a scalar int64
-// recurrence. The dispatch guarantees order >= 1 and n-order >= 4.
-TEXT ·lpcResidualEncodeNEON(SB), NOSPLIT, $0-80
-    MOVD res_base+0(FP), R0
-    MOVD res_len+8(FP), R4           // n
-    MOVD samples_base+24(FP), R1
-    MOVD coeffs_base+48(FP), R2
-    MOVD coeffs_len+56(FP), R3       // order
-    MOVD shift+72(FP), R6
+// SSHL by -shift is an arithmetic shift right, and UZP1 keeps the low words of the
+// results. SMLAL and SMLAL2 are hand-encoded: the Go assembler has no form of them that
+// multiplies by one element.
+TEXT ·lpcResidualEncodeNEON(SB), NOSPLIT, $0-48
+    MOVD res+0(FP), R0
+    MOVD samples+8(FP), R1
+    MOVD n+16(FP), R2
+    MOVD coeffs+24(FP), R3
+    MOVD groups+32(FP), R4
+    MOVD shift+40(FP), R5
+    NEG  R5, R5
+    VDUP R5, V31.D2                  // -shift
+    SUB  $8, R2, R2
 
-    // warm-up: res[0:order] = samples[0:order]
-    MOVD R1, R10
-    MOVD R0, R11
-    MOVD R3, R9
-lpcenc_neon_warmup:
-    MOVW.P 4(R10), R12
-    MOVW.P R12, 4(R11)
-    SUB $1, R9
-    CBNZ R9, lpcenc_neon_warmup
-
-    SUB $1, R3, R10
-    LSL $2, R10, R10
-    ADD R1, R10, R5                  // winBase = &samples[order-1]
-    LSL $2, R3, R10
-    ADD R0, R10, R0                  // R0 = &res[order]
-    SUB R3, R4, R4                   // residual count = n - order
-    LSR $2, R4, R7                   // R7 = full 4-blocks
-    AND $3, R4, R8                   // R8 = remaining tail outputs
-    NEG R6, R12
-    WORD $0x4e080d84                 // DUP V4.2D, X12   (-shift, for the SSHL)
-
-    CBZ R7, lpcenc_neon_tail
 lpcenc_neon_block:
-    WORD $0x6f00e400                 // MOVI V0.2D, #0x0   (acc_lo = 0)
-    WORD $0x6f00e401                 // MOVI V1.2D, #0x0   (acc_hi = 0)
-    MOVD R5, R10                     // window ptr = winBase - j*4
-    MOVD R2, R11                     // coeff ptr
-    MOVD R3, R9                      // j = order
-lpcenc_neon_tap:
-    VLD1 (R10), [V2.S4]              // S = samples[i-1-j..i+2-j]
-    MOVW (R11), R12                  // coeff[j]
-    WORD $0x4e040d83                 // DUP V3.4S, W12
-    WORD $0x0ea38040                 // SMLAL V0.2D, V2.2S, V3.2S
-    WORD $0x4ea38041                 // SMLAL2 V1.2D, V2.4S, V3.4S
-    ADD $4, R11
-    SUB $4, R10
-    SUB $1, R9
-    CBNZ R9, lpcenc_neon_tap
+    VEOR V0.B16, V0.B16, V0.B16
+    VEOR V1.B16, V1.B16, V1.B16
+    VEOR V2.B16, V2.B16, V2.B16
+    VEOR V3.B16, V3.B16, V3.B16
+    VLD1 (R1), [V6.S4, V7.S4]        // samples[i..i+7], i the first output of the block
+    VORR V6.B16, V6.B16, V28.B16
+    VORR V7.B16, V7.B16, V29.B16
+    SUB  $16, R1, R6                 // &samples[i-4], stepping back 4 per group
+    MOVD R3, R7
+    MOVD R4, R8
+lpcenc_neon_group:
+    VLD1.P 16(R7), [V4.S4]           // coeffs j..j+3
+    FMOVQ (R6), F5
+    SUB  $16, R6, R6
+    VEXT $12, V6.B16, V5.B16, V16.B16  // tap j: samples[i-1-j..]
+    VEXT $12, V7.B16, V6.B16, V17.B16
+    WORD $0x0F842200                 // SMLAL V0.2D, V16.2S, V4.S[0]
+    WORD $0x4F842201                 // SMLAL2 V1.2D, V16.4S, V4.S[0]
+    VEXT $8, V6.B16, V5.B16, V18.B16   // tap j+1
+    VEXT $8, V7.B16, V6.B16, V19.B16
+    WORD $0x0F842222                 // SMLAL V2.2D, V17.2S, V4.S[0]
+    WORD $0x4F842223                 // SMLAL2 V3.2D, V17.4S, V4.S[0]
+    WORD $0x0FA42240                 // SMLAL V0.2D, V18.2S, V4.S[1]
+    WORD $0x4FA42241                 // SMLAL2 V1.2D, V18.4S, V4.S[1]
+    VEXT $4, V6.B16, V5.B16, V20.B16   // tap j+2
+    VEXT $4, V7.B16, V6.B16, V21.B16
+    WORD $0x0FA42262                 // SMLAL V2.2D, V19.2S, V4.S[1]
+    WORD $0x4FA42263                 // SMLAL2 V3.2D, V19.4S, V4.S[1]
+    WORD $0x0F842A80                 // SMLAL V0.2D, V20.2S, V4.S[2]
+    WORD $0x4F842A81                 // SMLAL2 V1.2D, V20.4S, V4.S[2]
+    WORD $0x0F842AA2                 // SMLAL V2.2D, V21.2S, V4.S[2]
+    WORD $0x4F842AA3                 // SMLAL2 V3.2D, V21.4S, V4.S[2]
+    WORD $0x0FA428A0                 // SMLAL V0.2D, V5.2S, V4.S[3]
+    WORD $0x4FA428A1                 // SMLAL2 V1.2D, V5.4S, V4.S[3]
+    WORD $0x0FA428C2                 // SMLAL V2.2D, V6.2S, V4.S[3]
+    WORD $0x4FA428C3                 // SMLAL2 V3.2D, V6.4S, V4.S[3]
+    VORR V6.B16, V6.B16, V7.B16
+    VORR V5.B16, V5.B16, V6.B16
+    SUB  $1, R8, R8
+    CBNZ R8, lpcenc_neon_group
 
-    WORD $0x4ee44400                 // SSHL V0.2D, V0.2D, V4.2D   (>>shift arithmetic)
-    WORD $0x4ee44421                 // SSHL V1.2D, V1.2D, V4.2D
-    WORD $0x0ea12805                 // XTN V5.2S, V0.2D
-    WORD $0x4ea12825                 // XTN2 V5.4S, V1.2D
-    ADD $4, R5, R10                  // &samples[i]
-    VLD1 (R10), [V6.S4]              // samples[i..i+3]
-    WORD $0x6ea584c6                 // SUB V6.4S, V6.4S, V5.4S    (res = samples - pred)
-    VST1.P [V6.S4], 16(R0)
-    ADD $16, R5                      // winBase += 4 samples
-    SUB $1, R7
-    CBNZ R7, lpcenc_neon_block
+    VSSHL V31.D2, V0.D2, V0.D2
+    VSSHL V31.D2, V1.D2, V1.D2
+    VSSHL V31.D2, V2.D2, V2.D2
+    VSSHL V31.D2, V3.D2, V3.D2
+    VUZP1 V1.S4, V0.S4, V0.S4        // low words
+    VUZP1 V3.S4, V2.S4, V2.S4
+    VSUB V0.S4, V28.S4, V28.S4
+    VSUB V2.S4, V29.S4, V29.S4
+    VST1.P [V28.S4, V29.S4], 32(R0)
+    ADD  $32, R1, R1
+    SUBS $8, R2, R2
+    BGE  lpcenc_neon_block
 
-lpcenc_neon_tail:
-    CBZ R8, lpcenc_neon_done
-lpcenc_neon_tail_out:
-    MOVD ZR, R4                      // acc = 0 (int64)
-    MOVD R5, R10                     // window ptr
-    MOVD R2, R11                     // coeff ptr
-    MOVD R3, R9                      // j = order
-lpcenc_neon_tail_tap:
-    MOVW (R10), R12                  // sign-extend samples[i-1-j]
-    MOVW (R11), R13                  // sign-extend coeff[j]
-    MUL R12, R13, R13
-    ADD R13, R4, R4                  // acc += coeff[j]*samples[i-1-j]
-    ADD $4, R11
-    SUB $4, R10
-    SUB $1, R9
-    CBNZ R9, lpcenc_neon_tail_tap
-    ASR R6, R4, R4                   // pred = acc >> shift (arithmetic)
-    ADD $4, R5, R10
-    MOVW (R10), R12                  // samples[i]
-    SUBW R4, R12, R12                // - pred
-    MOVW.P R12, 4(R0)
-    ADD $4, R5                       // winBase += 1 sample
-    SUB $1, R8
-    CBNZ R8, lpcenc_neon_tail_out
+    // R2 is minus the outputs the last block was short of: one more that overlaps it.
+    CMN  $8, R2
+    BEQ  lpcenc_neon_done
+    ADD  R2<<2, R0, R0
+    ADD  R2<<2, R1, R1
+    MOVD ZR, R2
+    B    lpcenc_neon_block
 
 lpcenc_neon_done:
     RET
@@ -820,64 +809,91 @@ rice8_neon_fold:
     RET
 
 // func fixedAbsSums32NEON(src []int32, sums *[5]uint64) (orAbs uint32)
-// Absolute sums of the finite differences of orders 0..4 over src[4:], in 32-bit
-// lanes. src[0..3] is only read as history; FixedAbsSums adds those samples, the
-// tail, and the check on orAbs. len(src)-4 must be a multiple of 4 and at least 4.
+// The contract is at the declaration in i32_arm64.go.
 //
-// orAbs is the largest lane of the OR of |src[i]| for i >= 4, so it is at least
-// 1<<25 exactly when some such |src[i]| is. Below that bound no difference
-// leaves int32: a 4th difference is at most 16*(2^25-1). UADALP then adds the
-// magnitudes into 64-bit lanes. |MinInt32| is 2^31 unsigned.
+// Each round differences 8 samples one order at a time. VEXT shifts an order one
+// sample back, with the last vector of the round before in V10..V13, and SABA adds
+// the magnitude of its difference to the next order's sum. A lane takes two additions
+// per round and is widened into the 64-bit totals after four rounds.
 //
-// The body reads five overlapping windows (at byte offsets 0,-4,-8,-12,-16 around
-// &src[i]) and differences them in a triangular cascade, one order per level.
-// UADALP is a hand-encoded WORD, see zigzagSumMaxNEON.
+// orAbs is the largest lane of the OR of the magnitudes. |MinInt32| is 2^31 unsigned.
+// SABA and UADALP are hand-encoded, see zigzagSumMaxNEON.
 TEXT ·fixedAbsSums32NEON(SB), NOSPLIT, $0-36
     MOVD src_base+0(FP), R0
     MOVD src_len+8(FP), R2
     MOVD sums+24(FP), R3
     SUB  $4, R2
-    LSR  $2, R2                      // R2 = 4-element blocks
-    ADD  $16, R0                     // R0 = &src[4]
-    VEOR V16.B16, V16.B16, V16.B16   // V16..V20 = int64x2 totals of orders 0..4
+    LSR  $3, R2                      // blocks of 8 samples
+    // History: V10..V13 end in the last value of orders 0..3 before src[4].
+    VLD1.P 16(R0), [V10.S4]
+    VEXT $12, V10.B16, V10.B16, V0.B16
+    VSUB V0.S4, V10.S4, V11.S4       // lanes 1..3 are first differences
+    VEXT $12, V11.B16, V11.B16, V0.B16
+    VSUB V0.S4, V11.S4, V12.S4       // lanes 2, 3
+    VEXT $12, V12.B16, V12.B16, V0.B16
+    VSUB V0.S4, V12.S4, V13.S4       // lane 3
+    VEOR V22.B16, V22.B16, V22.B16   // OR of the magnitudes
+    VEOR V23.B16, V23.B16, V23.B16   // V23..V27 = 64-bit totals of orders 0..4
+    VEOR V24.B16, V24.B16, V24.B16
+    VEOR V25.B16, V25.B16, V25.B16
+    VEOR V26.B16, V26.B16, V26.B16
+    VEOR V27.B16, V27.B16, V27.B16
+fas32_neon_outer:
+    MOVD $4, R4                      // 8 additions per lane, the most that fit
+    CMP  R4, R2
+    CSEL LO, R2, R4, R4
+    SUB  R4, R2, R2
+    VEOR V16.B16, V16.B16, V16.B16   // V16..V20 = 32-bit sums
     VEOR V17.B16, V17.B16, V17.B16
     VEOR V18.B16, V18.B16, V18.B16
     VEOR V19.B16, V19.B16, V19.B16
     VEOR V20.B16, V20.B16, V20.B16
-    VEOR V22.B16, V22.B16, V22.B16   // OR of the magnitudes
 fas32_neon_loop:
-    FMOVQ -16(R0), F4
-    FMOVQ -12(R0), F3
-    FMOVQ -8(R0), F2
-    FMOVQ -4(R0), F1
-    FMOVQ.P 16(R0), F0
-    VABS V0.S4, V5.S4                // |e0|
-    VORR V5.B16, V22.B16, V22.B16
-    WORD $0x6EA068B0                 // UADALP V16.2D, V5.4S
-    VSUB V1.S4, V0.S4, V0.S4
-    VSUB V2.S4, V1.S4, V1.S4
-    VSUB V3.S4, V2.S4, V2.S4
-    VSUB V4.S4, V3.S4, V3.S4
-    VABS V0.S4, V5.S4                // |e1|
-    WORD $0x6EA068B1                 // UADALP V17.2D, V5.4S
-    VSUB V1.S4, V0.S4, V0.S4
-    VSUB V2.S4, V1.S4, V1.S4
-    VSUB V3.S4, V2.S4, V2.S4
-    VABS V0.S4, V5.S4                // |e2|
-    WORD $0x6EA068B2                 // UADALP V18.2D, V5.4S
-    VSUB V1.S4, V0.S4, V0.S4
-    VSUB V2.S4, V1.S4, V1.S4
-    VABS V0.S4, V5.S4                // |e3|
-    WORD $0x6EA068B3                 // UADALP V19.2D, V5.4S
-    VSUB V1.S4, V0.S4, V0.S4
-    VABS V0.S4, V5.S4                // |e4|
-    WORD $0x6EA068B4                 // UADALP V20.2D, V5.4S
-    SUB  $1, R2
-    CBNZ R2, fas32_neon_loop
+    VLD1.P 32(R0), [V0.S4, V1.S4]    // e0
+    SUB  $1, R4, R4
+    VABS V0.S4, V14.S4
+    VABS V1.S4, V15.S4
+    VEXT $12, V0.B16, V10.B16, V8.B16  // e0 one sample back
+    VEXT $12, V1.B16, V0.B16, V9.B16
+    VADD V14.S4, V16.S4, V16.S4
+    VORR V14.B16, V22.B16, V22.B16
+    VSUB V8.S4, V0.S4, V2.S4         // e1
+    VSUB V9.S4, V1.S4, V3.S4
+    WORD $0x4EA87C11                 // SABA V17.4S, V0.4S, V8.4S
+    WORD $0x4EA97C31                 // SABA V17.4S, V1.4S, V9.4S
+    VADD V15.S4, V16.S4, V16.S4
+    VORR V15.B16, V22.B16, V22.B16
+    VORR V1.B16, V1.B16, V10.B16
+    VEXT $12, V2.B16, V11.B16, V8.B16
+    VEXT $12, V3.B16, V2.B16, V9.B16
+    VORR V3.B16, V3.B16, V11.B16
+    VSUB V8.S4, V2.S4, V4.S4         // e2
+    VSUB V9.S4, V3.S4, V5.S4
+    WORD $0x4EA87C52                 // SABA V18.4S, V2.4S, V8.4S
+    WORD $0x4EA97C72                 // SABA V18.4S, V3.4S, V9.4S
+    VEXT $12, V4.B16, V12.B16, V8.B16
+    VEXT $12, V5.B16, V4.B16, V9.B16
+    VORR V5.B16, V5.B16, V12.B16
+    VSUB V8.S4, V4.S4, V6.S4         // e3
+    VSUB V9.S4, V5.S4, V7.S4
+    WORD $0x4EA87C93                 // SABA V19.4S, V4.4S, V8.4S
+    WORD $0x4EA97CB3                 // SABA V19.4S, V5.4S, V9.4S
+    VEXT $12, V6.B16, V13.B16, V8.B16
+    VEXT $12, V7.B16, V6.B16, V9.B16
+    VORR V7.B16, V7.B16, V13.B16
+    WORD $0x4EA87CD4                 // SABA V20.4S, V6.4S, V8.4S
+    WORD $0x4EA97CF4                 // SABA V20.4S, V7.4S, V9.4S
+    CBNZ R4, fas32_neon_loop
+    WORD $0x6EA06A17                 // UADALP V23.2D, V16.4S
+    WORD $0x6EA06A38                 // UADALP V24.2D, V17.4S
+    WORD $0x6EA06A59                 // UADALP V25.2D, V18.4S
+    WORD $0x6EA06A7A                 // UADALP V26.2D, V19.4S
+    WORD $0x6EA06A9B                 // UADALP V27.2D, V20.4S
+    CBNZ R2, fas32_neon_outer
 
-    VADDP V17.D2, V16.D2, V0.D2      // orders 0 and 1
-    VADDP V19.D2, V18.D2, V1.D2      // orders 2 and 3
-    VADDP V20.D2, V20.D2, V2.D2      // order 4
+    VADDP V24.D2, V23.D2, V0.D2      // orders 0 and 1
+    VADDP V26.D2, V25.D2, V1.D2      // orders 2 and 3
+    VADDP V27.D2, V27.D2, V2.D2      // order 4
     VST1.P [V0.D2, V1.D2], 32(R3)
     FMOVD F2, (R3)
     VUMAXV V22.S4, V0

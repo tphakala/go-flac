@@ -45,6 +45,9 @@ const maxScalarRestoreOrder = 6
 // the int64 scalar kernel, which is about 4% slower there than the int32 one.
 const maxScalarRestoreOrderNarrow = 6
 
+// A routing ceiling above what lpcRestoreGoNarrow handles would not compile.
+const _ = uint(maxLPCRestoreOrder - maxScalarRestoreOrderNarrow)
+
 func addI32(dst, a, b []int32) {
 	if hasAVX2 && len(dst) >= minAVXElements {
 		addAVX2(dst, a, b)
@@ -144,18 +147,29 @@ func diff3AVX2(dst, src []int32)
 //go:noescape
 func diff4AVX2(dst, src []int32)
 
-// lpcResidualEncodeI32 dispatches the quantized-LPC encode FIR. The kernel
-// vectorizes across output samples and accumulates the prediction in int64, so
-// it gates on AVX2 (VPMULDQ widening multiply) and needs at least one full
-// 8-output block past the warm-up.
+const (
+	// lpcResidualBlock is the number of outputs lpcResidualEncodeAVX2 computes at a time.
+	lpcResidualBlock = 16
+
+	// maxLPCResidualShift is the largest shift lpcResidualEncodeAVX2 takes: it shifts the
+	// sums of the odd lanes left by 32-shift. FLAC never goes above 15.
+	maxLPCResidualShift = 32
+)
+
+// lpcResidualEncodeI32 dispatches the quantized-LPC encode FIR.
 func lpcResidualEncodeI32(res, samples, coeffs []int32, shift uint) {
-	if hasAVX2 && len(res)-len(coeffs) >= minAVXElements {
+	if hasAVX2 && len(res)-len(coeffs) >= lpcResidualBlock && shift <= maxLPCResidualShift {
 		lpcResidualEncodeAVX2(res, samples, coeffs, shift)
 		return
 	}
 	lpcResidualEncodeGo(res, samples, coeffs, shift)
 }
 
+// lpcResidualEncodeAVX2 is lpcResidualEncodeGo for at least 16 outputs, len(res)-len(coeffs),
+// and a shift of at most 32. It takes any order from 1 and any coefficients and samples; the
+// sums wrap in int64. It works in blocks of 16 outputs, and the last block overlaps the one
+// before it, so res must not overlap samples.
+//
 //go:noescape
 func lpcResidualEncodeAVX2(res, samples, coeffs []int32, shift uint)
 

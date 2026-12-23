@@ -38,3 +38,6 @@ const maxScalarRestoreOrder = 2
 // and 4096 samples). The generic loop with four accumulators was slower than the
 // single-accumulator one at every order and is not kept.
 const maxScalarRestoreOrderNarrow = 32
+
+// A routing ceiling above what lpcRestoreGoNarrow handles would not compile.
+const _ = uint(maxLPCRestoreOrder - maxScalarRestoreOrderNarrow)

@@ -10,7 +10,7 @@ const (
 
 	// fixedAbsLimit bounds the sample magnitudes the kernels handle: with every
 	// |x| below it, no difference or partial sum leaves its 32-bit lane (see
-	// fixedAbsSums32AVX2, where the bound is tight).
+	// fixedAbsSums32AVX2 and fixedAbsSums32NEON: the bound is tight in both).
 	fixedAbsLimit = 1 << 25
 )
 
