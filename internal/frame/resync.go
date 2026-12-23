@@ -33,8 +33,9 @@ const (
 // a false sync inside residual data. A start that fails its CRCs or format checks, or
 // decodes to a sample outside the frame bit depth or a Rice residual outside the signed
 // 32-bit range (flac.ErrSampleOutOfRange), is skipped like a false sync. It returns the
-// start offset within data, the byte length of the decoded frame, and a result
-// code.
+// start offset within data, the byte length of the decoded frame, and a result code.
+// When it finds no frame, start is the offset to go on from with more data: no valid
+// frame begins before it.
 //
 // atEnd says that nothing follows data in the source. When it is false, a start that the
 // data ends inside ends the scan, because more bytes may complete it. When it is true,
@@ -56,7 +57,7 @@ func FindNextFrame(r *bitio.Reader, data []byte, atEnd bool, budget *int, si fla
 	for i := 0; ; i++ {
 		next := bytes.IndexByte(data[i:], 0xFF)
 		if next < 0 || i+next+1 >= len(data) {
-			return 0, 0, res
+			return max(len(data)-1, 0), 0, res // the last byte may begin a sync code
 		}
 		i += next
 		if data[i+1]&0xFE != 0xF8 || !headerCRCOK(data[i:]) {

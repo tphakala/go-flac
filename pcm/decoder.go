@@ -353,9 +353,11 @@ const maxProbeWindow = 1 << 24 // 16 MiB
 // maxScanCost is the budget of one seek for frame starts that turn out not to be good
 // frames, in the units of frame.FindNextFrame. An intact file spends next to nothing,
 // because a false start with a valid header CRC-8 is rare; a damaged stereo frame of 4096
-// samples costs 2 and the largest frame 65 or more. So a seek gets past a few hundred
-// damaged frames of the usual size, but tries only a few of the largest.
-const maxScanCost = 512
+// samples costs 2 and the largest frame 65 or more. The probes of one seek overlap, so
+// what a run of damaged frames costs depends on where it lies: in 16-bit and 24-bit
+// stereo streams of 3000 frames, the shortest run that failed a seek was 90 frames. The
+// largest frames use the budget up after about ten.
+const maxScanCost = 1024
 
 // SeekToSample positions the decoder so the next Read/WriteTo yields audio starting at
 // sampleIndex. It requires the source to be an io.Seeker. It returns the sample index
@@ -373,9 +375,10 @@ const maxScanCost = 512
 // there, and flac.ErrCRCMismatch, flac.ErrUnsupported or flac.ErrSampleOutOfRange when
 // that frame is damaged. With TotalSamples known, bytes there that are no frame, such as
 // a tag, also give flac.ErrUnsupported. The work a seek spends on damaged frames is
-// limited: one that meets a long run of them, a few hundred of 4096 stereo samples or
-// fewer of larger ones, gives up with the error for what follows the last good frame it
-// passed, even when a good frame comes later. When STREAMINFO does not say how the frames
+// limited: one that meets a long run of them, of the order of a hundred frames of 4096
+// stereo samples or fewer larger ones, depending on where the run lies, gives up with the
+// error for what follows the last good frame it passed, even when a good frame comes
+// later. When STREAMINFO does not say how the frames
 // are numbered and too few good ones are left to tell, the error is flac.ErrCRCMismatch.
 //
 // An unknown-length stream cannot show that frames are missing, so a target past its
@@ -585,14 +588,17 @@ func (d *Decoder) firstSample(fr *frame.Frame) int64 {
 //
 // It looks first in the bytes the previous probe of this seek read, so a forward scan
 // does not read them again for every frame. Only a whole frame found there counts: what
-// is missing or cut there may go on in the source, so any other result comes from a read
-// at b.
+// is missing or cut there may go on in the source, so the scan then goes on with a read.
+//
+// Within one probe b only moves forward, over bytes in which no good frame starts, so
+// until the budget is used up a rejected frame start is charged once per probe.
 func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error) {
 	if off := b - d.probeOff; off >= 0 && off < int64(len(d.probeBuf)) {
 		s, consumed, found := frame.FindNextFrame(&d.resyncR, d.probeBuf[off:], false, &d.scanBudget, d.info, &d.probeFrame)
 		if found == frame.FrameFound {
 			return d.probed(b + int64(s+consumed)), frame.FrameFound, nil
 		}
+		b += int64(s)
 	}
 	window := int64(probeChunkDefault)
 	if d.maxFrame > 0 {
@@ -624,13 +630,13 @@ func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error
 			if atEnd || window >= maxProbeWindow || d.scanBudget < 0 {
 				return foundFrame{}, frame.FrameTruncated, nil
 			}
-			window = min(2*window, maxProbeWindow) // grow and retry from the same base
+			window = min(2*window, maxProbeWindow) // so that it may hold the cut frame
 		default: // FrameNotFound
 			if atEnd {
 				return foundFrame{}, frame.FrameNotFound, nil
 			}
-			b += int64(rn) - 1 // advance, overlapping 1 byte for a sync straddling the boundary
 		}
+		b += int64(s)
 	}
 	return foundFrame{}, frame.FrameNotFound, nil
 }

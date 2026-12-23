@@ -449,9 +449,38 @@ func TestSeekPastFrameThatSeemsCut(t *testing.T) {
 	}
 }
 
-// TestSeekScanLimit pins the limit on the frame starts a seek may reject: far above what
-// a damaged file needs, and a seek that reaches it fails rather than taking the frames
-// it did not look at for missing.
+// TestSeekPastLongDamagedRun pins that a seek charges a damaged frame once per probe. The
+// rows differ in the max frame size of STREAMINFO, which sets the first read window, and
+// so in what would charge the run again and use up the budget before the good frame after
+// it: a small window that has to grow, or a large one that goes back to bytes the probe
+// before it read.
+func TestSeekPastLongDamagedRun(t *testing.T) {
+	const frames, block = 150, 4096
+	stream := encodeNoise(t, 2, 16, frames*block, true)
+	offs := frameOffsets(t, stream, frames)
+	for _, c := range []struct {
+		name     string
+		maxFrame byte // the high byte of the 24-bit field
+		from, to int  // the damaged frames
+	}{
+		{"window grows", 0, 20, 90},
+		{"bytes read before", 8, 21, 105},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			data := bytes.Clone(stream)
+			data[15] = c.maxFrame // STREAMINFO max frame size
+			damageFrames(data, offs, c.from, c.to)
+			target, want := int64(c.from)*block, int64(c.to)*block
+			landed, err := mustDecoder(t, bytes.NewReader(data)).SeekToSample(target)
+			if err != nil || landed != want {
+				t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, nil)", target, landed, err, want)
+			}
+		})
+	}
+}
+
+// TestSeekScanLimit pins the limit on the frame starts a seek may reject: a seek that
+// reaches it fails rather than taking the frames it did not look at for missing.
 func TestSeekScanLimit(t *testing.T) {
 	const block = rangeFrameSamples
 
@@ -466,9 +495,9 @@ func TestSeekScanLimit(t *testing.T) {
 			}
 		}
 	})
-	t.Run("600 damaged frames", func(t *testing.T) {
-		stream := smallFrameStream(t, 700, 16, 1)
-		damageFrames(stream, frameOffsets(t, stream, 700), 50, 650)
+	t.Run("1200 damaged frames", func(t *testing.T) {
+		stream := smallFrameStream(t, 1300, 16, 1)
+		damageFrames(stream, frameOffsets(t, stream, 1300), 50, 1250)
 		dec := mustDecoder(t, bytes.NewReader(stream))
 		landed, err := dec.SeekToSample(50 * block)
 		if !errors.Is(err, flac.ErrCRCMismatch) {
@@ -479,9 +508,9 @@ func TestSeekScanLimit(t *testing.T) {
 		}
 	})
 	t.Run("not the end of an unknown-length stream", func(t *testing.T) {
-		stream := smallFrameStream(t, 700, 16, 1)
-		offs := frameOffsets(t, stream, 700)
-		damageFrames(stream, offs, 1, 700)
+		stream := smallFrameStream(t, 1300, 16, 1)
+		offs := frameOffsets(t, stream, 1300)
+		damageFrames(stream, offs, 1, 1300)
 		stream = slices.Insert(stream, offs[1], 0) // on its own, a byte that is no frame ends the stream
 		landed, err := mustDecoder(t, bytes.NewReader(stream)).SeekToSample(10 * block)
 		if !errors.Is(err, flac.ErrUnsupported) {
@@ -489,8 +518,8 @@ func TestSeekScanLimit(t *testing.T) {
 		}
 	})
 	t.Run("too many damaged frames to tell how they are numbered", func(t *testing.T) {
-		stream, offs, _ := numberedStream(t, block, 4096, slices.Repeat([]int{block}, 700), bySample)
-		damageFrames(stream, offs, 1, 650)
+		stream, offs, _ := numberedStream(t, block, 4096, slices.Repeat([]int{block}, 1300), bySample)
+		damageFrames(stream, offs, 1, 1250)
 		landed, err := mustDecoder(t, bytes.NewReader(stream)).SeekToSample(0)
 		if !errors.Is(err, flac.ErrCRCMismatch) {
 			t.Fatalf("SeekToSample = (%d, %v), want ErrCRCMismatch", landed, err)
