@@ -2,8 +2,11 @@ package frame
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"testing"
 
+	flac "github.com/tphakala/go-flac"
 	"github.com/tphakala/go-flac/internal/bitio"
 )
 
@@ -86,6 +89,30 @@ func TestSubframeWastedBits(t *testing.T) {
 	}
 	if dst[0] != 0x48<<2 {
 		t.Fatalf("dst[0]=%d want %d", dst[0], 0x48<<2)
+	}
+}
+
+// TestSubframeWastedBitsLeaveNoSample pins that a wasted-bits count of the bit depth or more
+// is rejected. One less leaves one bit for a sample and decodes.
+func TestSubframeWastedBitsLeaveNoSample(t *testing.T) {
+	for _, bps := range []int{16, 32} {
+		for _, wasted := range []int{bps - 1, bps, bps + 1} {
+			t.Run(fmt.Sprintf("%d of %d bits", wasted, bps), func(t *testing.T) {
+				w := &bitWriter{}
+				w.put(0, 1+6)          // padding, constant
+				w.put(1, 1)            // wasted bits present
+				w.put(1, uint(wasted)) // unary: wasted-1 zeros, then 1
+				w.put(0, 64)           // more than the sample needs
+				err := decodeSubframe64(bitio.NewReader(bytes.NewReader(w.bytes())), make([]int64, 4), bps)
+				var want error
+				if wasted >= bps {
+					want = flac.ErrUnsupported
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("err = %v, want %v", err, want)
+				}
+			})
+		}
 	}
 }
 
