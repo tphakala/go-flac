@@ -79,7 +79,7 @@ pcm/pack.go           Interleave and pack helpers (mono and stereo fast paths, g
 internal/frame/       decode and encode of frames and subframes, workspace (reusable scratch), resync
 internal/i32/         i32_amd64.go/.s and i32_arm64.go/.s (SIMD), i32_go.go and i32_other.go (pure Go),
                       lpc*.go, restore*.go, rice.go, fixed*.go, decorrelate.go, minmax.go
-internal/lpc/         analyze (encode side), restore (decode side), simd.go glue to tphakala/simd
+internal/lpc/         analyze (encode side), restore (decode side), simd.go glue to internal/i32
 internal/rice/        encode, estimate (cost search)
 internal/meta/        metadata block parse and encode, seektable.go, vorbiscomment.go
 internal/bitio/       reader.go (64-bit bulk refill, no per-byte interface dispatch), rice.go (bulk Rice symbol reader), writer.go

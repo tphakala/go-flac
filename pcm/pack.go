@@ -29,8 +29,7 @@ func deinterleaveSamples(ch [][]int32, src []byte, blockSize, nch, bytesPS int) 
 // deinterleave16Mono fills dst[:n] from n consecutive little-endian int16
 // samples in src, sign-extending each to int32. It reads four samples per 64-bit
 // load so the compiler emits one widened move instead of eight byte loads, then
-// finishes the remainder one sample at a time. Reslicing src to its exact length
-// up front lets the compiler prove the indexed loads are in range.
+// finishes the remainder one sample at a time.
 func deinterleave16Mono(dst []int32, src []byte, n int) {
 	dst = dst[:n]
 	src = src[:2*n]
