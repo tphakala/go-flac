@@ -184,12 +184,8 @@ func (r *Reader) readMore() {
 	if r.err != nil {
 		return
 	}
-	// Compact: drop fully-consumed bytes, keep the small unconsumed tail. Every
-	// fully-consumed byte must be recorded before it is discarded, so flush the pending
-	// run first (same operation FlushTap performs at frame end). In per-byte mode the
-	// prior op already ran emitTaps, so tapCur is current and FlushTap is a no-op; in
-	// deferred mode it hands the range tap the whole consumed run before compaction
-	// drops it.
+	// Compact: drop fully-consumed bytes, keep the small unconsumed tail. A deferred tap
+	// has not seen the consumed run yet, so hand it over first.
 	r.FlushTap()
 	fc := r.consumedBytes()
 	if fc > 0 {

@@ -111,12 +111,22 @@ func TestDecoderReadsSourceInLargeBlocks(t *testing.T) {
 	})
 }
 
+// allocatedBytes returns how many bytes op allocates. TotalAlloc is cumulative, so GC
+// timing does not matter. A test that calls it must not be parallel: a concurrent test's
+// allocations would be counted.
+func allocatedBytes(op func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	op()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
 // TestDecoderReusesReadBuffer measures bytes allocated, not objects, because the
 // read buffer is a single large object that an allocation count barely notices
 // (see TestDecodeResetReuseAllocs). Both a Reset and a seek must reuse the
 // decoder's read buffer; a path that built a fresh one would allocate at least the
-// 8 KiB bitio default, far above the bound. TotalAlloc is cumulative, so GC timing
-// does not matter. Not parallel: a concurrent test's allocations would be counted.
+// 8 KiB bitio default, far above the bound.
 func TestDecoderReusesReadBuffer(t *testing.T) {
 	const perOpLimit = 4096 // bytes; measured per-op churn is a few hundred bytes
 	const iters = 20
@@ -138,13 +148,11 @@ func TestDecoderReusesReadBuffer(t *testing.T) {
 	sr := bytes.NewReader(stream)
 
 	perOp := func(op func(i int)) uint64 {
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		for i := range iters {
-			op(i)
-		}
-		runtime.ReadMemStats(&after)
-		return (after.TotalAlloc - before.TotalAlloc) / iters
+		return allocatedBytes(func() {
+			for i := range iters {
+				op(i)
+			}
+		}) / iters
 	}
 
 	resetBytes := perOp(func(int) {
@@ -169,5 +177,23 @@ func TestDecoderReusesReadBuffer(t *testing.T) {
 	t.Logf("SeekToSample allocates %d B/op", seekBytes)
 	if seekBytes >= perOpLimit {
 		t.Errorf("SeekToSample allocated %d B/op, want < %d (read buffer not reused)", seekBytes, perOpLimit)
+	}
+}
+
+// TestDecoderMemoryIndependentOfFrameSize pins that Read and WriteTo hold one read block of
+// the source at a time and never a whole frame. DefaultMaxDecodedBytes sends callers to
+// NewDecoder for that. The frame here is valid, 16 samples long and larger than 16 MiB.
+func TestDecoderMemoryIndependentOfFrameSize(t *testing.T) {
+	const limit = 1 << 20 // bytes; the read block is 64 KiB, everything else is far smaller
+	stream := wideMonoStream(t, rangeFrameSamples, rangeFrameSamples, rangeFrameSamples, oversizedFrame(0))
+
+	got := allocatedBytes(func() {
+		n, err := io.Copy(io.Discard, mustDecoder(t, bytes.NewReader(stream)))
+		if err != nil || n != 4*rangeFrameSamples {
+			t.Fatalf("decoded %d bytes, err %v, want %d and no error", n, err, 4*rangeFrameSamples)
+		}
+	})
+	if got > limit {
+		t.Errorf("decoding a stream of %d bytes allocated %d bytes, want at most %d", len(stream), got, limit)
 	}
 }
