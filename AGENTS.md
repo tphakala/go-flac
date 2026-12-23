@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Orientation for coding agents and automated reviewers working on this repository. README.md is the user-facing reference (usage examples, benchmarks, status); this file is the map for changing and reviewing the code.
+Orientation for coding agents and automated reviewers working on this repository. README.md is the user-facing reference (usage examples, status) and doc/benchmarks.md has the speed comparisons; this file is the map for changing and reviewing the code.
 
 ## What this is
 
@@ -88,6 +88,7 @@ internal/crc/         CRC-8, CRC-16
 cmd/wav2flac/         WAV to FLAC demo
 scripts/              bench-encoders.sh (go-flac vs libFLAC, SoX, ffmpeg)
 tools/quality/        output baseline (signal.go, testdata/baseline.json), TestBaseline, report command
+doc/                  public documentation: benchmarks.md (speed and file size next to C flac, SoX, ffmpeg)
 testdata/             small/ (committed fixtures), flac-test-files/ (IETF corpus, git submodule)
 ```
 
@@ -104,7 +105,7 @@ Tests run without audio hardware. The corpus and libFLAC checks skip when their 
 - **Scalar-fallback parity.** CI reruns `internal/i32`, `internal/lpc`, `internal/frame`, `pcm` and `tools/quality` with `SIMD_DISABLE=all`, which `simd/cpu` reads, because GitHub amd64 runners have AVX2 and would otherwise never exercise the pure-Go path, and `internal/lpc` with `SIMD_DISABLE=avx` for simd's SSE2 kernel. Such a run needs `-count=1`: the test cache does not track the variable.
 - **Allocation tests.** Per-frame decode and the encoder workspace are guarded by allocation tests (`decode_alloc_test.go`, `frameio_alloc_test.go` for `FrameDecoder`, `workspace_alloc_test.go`); a change on those paths keeps them green.
 - **Architectures.** `go vet` runs for amd64, arm64, arm (GOARM=7) and 386; `internal/rice` and `internal/bitio` run as 386 binaries. Real arm64 hardware is the reference for NEON and Cortex-A76 numbers; do not use QEMU user-mode for arm64 benchmarks or SIMD validation.
-- **Benchmarks.** `task bench`, and `scripts/bench-encoders.sh` for the cross-encoder comparison per process (wall time, CPU seconds, peak RSS). `task quality` reports size against the baseline per signal and level, and speed next to `flac` and `ffmpeg`. Timings are machine-dependent; compare before and after on the same host.
+- **Benchmarks.** `task bench`, and `scripts/bench-encoders.sh` for the cross-encoder comparison per process (wall time, CPU seconds, peak RSS). `task quality` reports size against the baseline per signal and level, and speed next to `flac` and `ffmpeg`. Timings are machine-dependent; compare before and after on the same host. Published numbers live in `doc/benchmarks.md`. Name the CPU in any claim that go-flac is faster than libFLAC: on a Cortex-A53 it mostly is not.
 
 ## Commands
 
@@ -171,6 +172,6 @@ Intentional, do not flag:
 
 ## Things that do not belong in the repo
 
-- Planning artifacts: design docs, specs and plans live in the private tracker and under the gitignored `/docs/`. Never commit them.
+- Planning artifacts: design docs, specs and plans live in the private tracker and under the gitignored `/docs/`. Never commit them. Public documentation goes in `doc/`.
 - Local tool state and caches (`cache/`, `.serena/`, `.claude/`, `.codegraph/`) and build outputs (`*.test`, `*.out`, coverage files, `/bin/`).
 - Large or unscrubbed audio. Committed media is limited to small fixtures under `testdata/`; the IETF corpus comes in through the submodule.

@@ -222,41 +222,15 @@ go run ./cmd/wav2flac -level 5 input.wav output.flac
 It accepts integer PCM WAV input (for example `pcm_s16le`, `s24`, `s32`);
 IEEE-float WAV is rejected.
 
-## Benchmarking
+## Performance
 
-`scripts/bench-encoders.sh` compares go-flac against libFLAC, SoX, and ffmpeg on
-the same input (encode, level 5, single-threaded), reporting wall time, CPU
-seconds, peak RSS, throughput, and compression ratio. With no argument it
-generates a deterministic 30-minute input so runs are reproducible across
-machines:
+On an Intel i5-7260U and a Raspberry Pi 5, go-flac encodes 34 to 53% faster and decodes
+10 to 52% faster than the C `flac` 1.5.0 that Debian and Ubuntu package (level 5, one
+core), and the files are within 0.3% of the same size. On a Raspberry Pi 3 the C version
+is still ahead.
 
-```bash
-scripts/bench-encoders.sh          # generated reproducible input
-scripts/bench-encoders.sh my.wav   # your own WAV
-```
-
-It requires GNU `time`; `flac`, `sox`, and `ffmpeg` are each optional and skipped
-if absent.
-
-`go run ./tools/quality` adds the encoded size of each test signal and level
-against the committed baseline, and the speed next to `flac` and `ffmpeg`. Pass
-`.flac` recordings to run the speed comparison on your own audio.
-
-Results on the default input (deterministic 30-minute mono 48 kHz/16-bit mix,
-level 5, single-threaded), best of at least ten runs; throughput is input MB/s, ratio is
-encoded size over input size:
-
-| Encoder | amd64 (i7-1260P) | arm64 (Cortex-A76) | Compression ratio |
-| ------- | ---------------: | -----------------: | :---------------: |
-| go-flac |        257 MB/s  |          98 MB/s   |      0.8523       |
-| libFLAC |        189 MB/s  |          74 MB/s   |      0.8523       |
-| SoX     |        167 MB/s  |          62 MB/s   |      0.8519       |
-| ffmpeg  |        135 MB/s  |          49 MB/s   |      0.8519       |
-
-go-flac matches libFLAC's compression ratio and is faster than the flac 1.5.0 that
-Ubuntu and Debian package: by 36% and 32% here, and by 48% and 38% on stereo music.
-This is v1.6.0; v1.5.0 reaches 157 and 51 MB/s. Numbers vary with hardware and
-input, so re-run the script to reproduce them on your own machine.
+[doc/benchmarks.md](doc/benchmarks.md) has all numbers, a comparison with SoX and ffmpeg,
+and the commands to measure on your own machine.
 
 ## Sponsor
 
