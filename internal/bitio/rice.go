@@ -39,20 +39,12 @@ func ReadRice[T ~int32 | ~int64](r *Reader, dst []T, k uint) (over bool, err err
 	}
 }
 
-// readRiceBuffered tops up the accumulator while 8 or more bytes of the block are
-// left to load, decodes into dst every symbol that fits in it after each top-up, and
-// returns how many it decoded. It stops early at a symbol longer than a topped-up
-// accumulator. high is nonzero when a folded value was 2^32 or more. It never reads
-// from the source and never fails: it leaves the Reader in front of the first symbol
-// it did not decode, so the general path meets the end of the stream at the same
-// symbol, with the same bits left, as it would without this loop.
-//
-// The accumulator is refilled with 8 bytes at once, but only the whole bytes that fit
-// are counted in nbits. The bits below nbits are then a preview of the next byte.
-// Inside the loop they are harmless: a stop bit found among them makes need larger
-// than nbits, so the symbol waits for the refill, which ORs the same bits into the
-// same place. ReadUnary, ReadBits and fill rely on zeros there, so the preview is
-// masked off before acc goes back to the Reader.
+// readRiceBuffered decodes symbols into dst as long as 8 or more bytes of the block are
+// left to load, and returns how many it decoded. It stops early at a symbol longer than a
+// topped-up accumulator. high is nonzero when a folded value was 2^32 or more. It never
+// reads from the source and never fails: it leaves the Reader in front of the first symbol
+// it did not decode, so the general path meets the end of the stream at the same symbol,
+// with the same bits left, as it would without this loop.
 func readRiceBuffered[T ~int32 | ~int64](r *Reader, dst []T, k uint) (n int, high uint64) {
 	// A full accumulator has no room for a refill, and its shift counts would reach
 	// 64. No call leaves one behind; if one did, the general path would take the first
@@ -60,11 +52,50 @@ func readRiceBuffered[T ~int32 | ~int64](r *Reader, dst []T, k uint) (n int, hig
 	if r.nbits > 63 {
 		return 0, 0
 	}
+	buf, acc, nbits := r.buf[r.r:r.w], r.acc, r.nbits
+	var loaded int
+	if d, ok := any(dst).([]int32); ok {
+		n, loaded, acc, nbits, high = readRice32(d, buf, k, acc, nbits)
+	} else {
+		n, loaded, acc, nbits, high = readRiceGo(dst, buf, k, acc, nbits)
+	}
+	r.r += loaded
+	r.loaded += int64(loaded)
+	r.nbits = nbits
+	// ReadUnary, ReadBits and fill rely on zeros below the valid bits.
+	r.acc = acc &^ (^uint64(0) >> (nbits & 63))
+	if r.tap != nil {
+		if fc := r.consumedBytes(); fc > r.tapCur {
+			r.emitTaps(fc)
+		}
+	}
+	return n, high >> 32
+}
+
+// readRiceGo decodes symbols of Rice parameter k (0..30) from buf into dst. It stops when
+// dst is full, when it needs more bits and fewer than 8 bytes of buf are left, or at a
+// symbol longer than a topped-up accumulator, but never inside a symbol. It returns the
+// number of symbols, the bytes of buf it loaded, and the accumulator in front of the next
+// symbol.
+//
+// acc holds nbits (0..63) valid bits, left-aligned, with zeros below them. accOut can hold
+// a preview of the next byte below nbitsOut, which the caller has to mask off. high>>32 is
+// nonzero exactly when a folded value was 2^32 or more; dst gets such a value truncated
+// when T is 32 bits wide.
+//
+// readRice32, one per architecture, is the same for []int32 with a kernel where there is
+// one. A kernel loads only from buf and stores only to dst, and either may be empty. It
+// leaves the elements of dst from n on alone, because ReadRice hands dst to its caller after
+// an error too.
+//
+// The accumulator is refilled with 8 bytes at once, but only the whole bytes that fit
+// are counted in nbits. The bits below nbits are then a preview of the next byte.
+// They are harmless here: a stop bit found among them makes need larger than nbits, so
+// the symbol waits for the refill, which ORs the same bits into the same place.
+func readRiceGo[T ~int32 | ~int64](dst []T, buf []byte, k uint, acc uint64, nbits uint) (n, pos int, accOut uint64, nbitsOut uint, high uint64) {
 	// k and every shift count below are in range already. The masks, like pos >= 0 in
 	// the loop condition, only let the compiler drop its range checks.
 	k &= 31
-	buf := r.buf[:r.w]
-	acc, nbits, pos := r.acc, r.nbits, r.r
 	for n < len(dst) && pos >= 0 && pos+8 <= len(buf) {
 		// Top up to 56..63 valid bits.
 		acc |= binary.BigEndian.Uint64(buf[pos:]) >> (nbits & 63)
@@ -92,16 +123,7 @@ func readRiceBuffered[T ~int32 | ~int64](r *Reader, dst []T, k uint) (n int, hig
 			break // longer than a topped-up accumulator
 		}
 	}
-	r.loaded += int64(pos - r.r)
-	r.r = pos
-	r.nbits = nbits
-	r.acc = acc &^ (^uint64(0) >> (nbits & 63))
-	if r.tap != nil {
-		if fc := r.consumedBytes(); fc > r.tapCur {
-			r.emitTaps(fc)
-		}
-	}
-	return n, high >> 32
+	return n, pos, acc, nbits, high
 }
 
 // unfold maps a zigzag-folded value back to its signed value: 0, 1, 2, 3 become

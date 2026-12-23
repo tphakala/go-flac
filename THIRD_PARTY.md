@@ -47,9 +47,9 @@ not a copy.
   pure-Go fallback on other CPUs and short inputs; every kernel is bit-identical to
   the scalar path, so the encoded stream is byte-for-byte the same with or without
   SIMD (the rice/lpc parity tests assert this on both the SIMD and pure-Go paths). The
-  LPC restore kernels on the decode side, and the LPC residual, Rice cost and
-  absolute-sum kernels of the encoder, were written for go-flac and are not part of
-  the vendored set.
+  LPC restore kernels on the decode side, the LPC residual, Rice cost and absolute-sum
+  kernels of the encoder, and the kernels in internal/bitio that read and write Rice
+  codes were written for go-flac and are not part of the vendored set.
 - github.com/tphakala/simd also remains a normal module dependency for the parts
   that did not move in-tree: simd/cpu (CPU feature detection, used by the vendored
   kernels' dispatch), simd/f64 (LPC windowing and autocorrelation), simd/i32 (stereo

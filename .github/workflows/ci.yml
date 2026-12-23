@@ -51,26 +51,27 @@ jobs:
         # the default 10m per-package timeout on CI runners.
         run: go test -race -timeout 20m ./...
 
-      - name: LPC restore BMI2 gate (Linux)
+      - name: BMI2 gates (Linux)
         if: runner.os == 'Linux'
-        # The AVX2 LPC restore kernel also needs BMI2. Every runner has both, and
-        # the checks in asm_check_test.go do not model BMI2, so only a run with
-        # BMI2 masked off can catch a gate that stopped testing for it.
+        # The AVX2 kernels of the LPC restore and of the Rice writer also need BMI2.
+        # Every runner has both, and the checks in asm_check_test.go do not model
+        # BMI2, so only a run with BMI2 masked off can catch a gate that stopped
+        # testing for it.
         env:
           GODEBUG: cpu.bmi2=off
-        run: go test ./internal/i32
+        run: go test ./internal/i32 ./internal/bitio
 
       - name: SIMD scalar-fallback parity (Linux)
         if: runner.os == 'Linux'
-        # The kernels in internal/i32 and in simd have a pure-Go fallback for hosts
-        # without the CPU features they need. GitHub amd64 runners have AVX2, so the
+        # The kernels in internal/i32, internal/bitio and simd have a pure-Go fallback for
+        # hosts without the CPU features they need. GitHub amd64 runners have AVX2, so the
         # default run above exercises the assembly path. SIMD_DISABLE, which simd/cpu
         # reads, turns features off: all of them, so that the same suites run on the
         # pure-Go path and both stay proven bit-exact, and AVX alone, for the SSE2
         # kernel of the LPC window, which no other run reaches. -count=1, because the
         # test cache does not track the variable.
         run: |
-          SIMD_DISABLE=all go test -count=1 -timeout 20m ./internal/i32/... ./internal/lpc/... ./internal/frame/... ./pcm/... ./tools/quality/...
+          SIMD_DISABLE=all go test -count=1 -timeout 20m ./...
           SIMD_DISABLE=avx go test -count=1 ./internal/lpc
 
       - name: LPC restore cutover of older arm64 cores (macOS)
@@ -203,7 +204,8 @@ jobs:
       # decoder and metadata reader parse untrusted bytes, so this guards
       # against panics and unbounded allocation on malformed input; a crash a
       # run finds is committed under testdata/fuzz as a regression seed. The
-      # last target fuzzes an integer kernel against its scalar reference.
+      # Rice writer and the last target fuzz a kernel of the encoder against
+      # its scalar reference.
       # Smoke runs, not a substitute for a long local fuzz session.
       - name: Fuzz frame decode
         run: go test -run='^$' -fuzz='^FuzzDecode$' -fuzztime=20s ./internal/frame
@@ -213,6 +215,8 @@ jobs:
         run: go test -run='^$' -fuzz='^FuzzReaderOracle$' -fuzztime=15s ./internal/bitio
       - name: Fuzz Rice reader
         run: go test -run='^$' -fuzz='^FuzzReadRice$' -fuzztime=15s ./internal/bitio
+      - name: Fuzz Rice writer
+        run: go test -run='^$' -fuzz='^FuzzWriteRice$' -fuzztime=15s ./internal/bitio
       - name: Fuzz seek
         # One seed is a 73 KB stream; see the next step for the minimize flag.
         run: go test -run='^$' -fuzz='^FuzzSeek$' -fuzztime=15s -fuzzminimizetime=1x ./pcm

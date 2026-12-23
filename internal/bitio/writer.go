@@ -108,6 +108,61 @@ func (w *Writer) WriteUnary(q uint64) {
 // writes the same bits as WriteUnary and WriteBits per residual, but keeps the
 // register in locals across the loop.
 func WriteRice[T ~int32 | ~int64](w *Writer, res []T, k uint) {
+	if r, ok := any(res).([]int32); ok && hasRiceWriteKernel && k <= maxRiceKernelParam {
+		writeRiceBlocks(w, r, k)
+		return
+	}
+	writeRiceGo(w, res, k)
+}
+
+const (
+	// riceWriteRoom is what writeRice32 needs for a block: four stores of 8 bytes, each at
+	// most 7 bytes after the one before. The assembly repeats the number.
+	riceWriteRoom = 32
+
+	// maxRiceKernelParam is the largest parameter WriteRice uses writeRice32 for. Two codes
+	// take at least 2k+2 bits, so at 26 most blocks have a pair of more than 56 bits.
+	// Stopping there made the kernel slower than the portable loop on a Core i5-7260U, a
+	// Cortex-A76 and a Cortex-A53. At 25 it was faster on all three.
+	maxRiceKernelParam = 25
+)
+
+// writeRiceBlocks is WriteRice for a CPU with a kernel: writeRice32 takes the blocks of 8
+// residuals, and writeRiceGo a block the kernel stops at and the last few residuals.
+//
+// writeRice32, one per architecture, writes the codes of Rice parameter k
+// (0..maxRiceKernelParam) for whole blocks to buf. pend holds the npend (0..7) bits in
+// front of them, right-aligned; bits above those are ignored. pendOut and npendOut are the
+// same for the bits after the last whole byte. It stops with fewer than 8 residuals left,
+// with less than riceWriteRoom bytes of buf left, or in front of a block in which two
+// neighbouring codes (residuals 2i and 2i+1) take more than 56 bits together. It returns
+// the residuals taken and the whole bytes written. Bytes of buf from pos on can hold
+// anything; nothing outside buf is written.
+//
+// The kernels turn a block into 8 codes in 32-bit lanes, each a stop bit and the k-bit
+// remainder, and 8 code lengths. A code is right-aligned, so the zeros of its quotient are
+// there already. Neighbours are merged into 64-bit lanes, the first one shifted left by the
+// length of the second, and for a small k the pairs are merged once more. That leaves two
+// or four appends for the block.
+func writeRiceBlocks(w *Writer, res []int32, k uint) {
+	for len(res) >= 8 {
+		w.flushFull() // the kernel takes fewer than 8 pending bits
+		used := len(w.buf)
+		if cap(w.buf)-used < riceWriteRoom {
+			w.Grow(riceWriteRoom)
+		}
+		n, pos, pend, npend := writeRice32(res, w.buf[used:cap(w.buf)], k, w.acc>>((64-w.nbit)&63), w.nbit)
+		w.buf = w.buf[:used+pos]
+		w.acc, w.nbit = pend<<1<<((63-npend)&63), npend // two shifts, because npend can be 0
+		m := min(n+8, len(res))
+		writeRiceGo(w, res[n:m], k)
+		res = res[m:]
+	}
+	writeRiceGo(w, res, k)
+}
+
+// writeRiceGo is the portable form of WriteRice, and the reference for the kernels.
+func writeRiceGo[T ~int32 | ~int64](w *Writer, res []T, k uint) {
 	k &= 31 // no change to a valid k; proves the shifts are in range to the compiler
 	stop := uint64(1) << k
 	mask := stop - 1

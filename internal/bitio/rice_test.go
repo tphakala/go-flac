@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -171,6 +172,14 @@ func checkReadRice[T ~int32 | ~int64](t *testing.T, c *riceCase) {
 	}
 }
 
+// writeFolded writes each folded value as a Rice code of parameter k.
+func writeFolded(w *Writer, k uint, values []uint64) {
+	for _, u := range values {
+		w.WriteUnary(u >> k)
+		w.WriteBits(u, k)
+	}
+}
+
 // riceStream writes skip bits and then partitions of parameter k and of a second
 // parameter derived from it. They cover short zero runs, runs around the width of
 // the accumulator and beyond it, an empty partition and, for k of 24 and more, the
@@ -185,10 +194,7 @@ func riceStream(skip, k uint) ([]byte, []ricePart) {
 		return noise >> 32
 	}
 	folded := func(k uint, values ...uint64) {
-		for _, u := range values {
-			w.WriteUnary(u >> k)
-			w.WriteBits(u&(1<<k-1), k)
-		}
+		writeFolded(w, k, values)
 		parts = append(parts, ricePart{k, len(values)})
 	}
 	runs := func(k uint, quotients ...uint64) {
@@ -262,6 +268,58 @@ func TestReadRiceMatchesSymbolReference(t *testing.T) {
 		c := &riceCase{data: w.Bytes(), parts: []ricePart{{8, 1}, {3, 4}}, block: 64, prefill: true}
 		checkReadRice[int32](t, c)
 	})
+}
+
+// longPartition returns n folded values of parameter k. Most quotients are small, as in
+// audio. Now and then one makes a group of symbols overrun a topped-up accumulator, or is
+// longer than any accumulator.
+func longPartition(rng *rand.Rand, n int, k uint) []uint64 {
+	values := make([]uint64, n)
+	for i := range values {
+		q := rng.Uint64N(3)
+		switch rng.Uint32N(24) {
+		case 0:
+			q = 20 + rng.Uint64N(40)
+		case 1:
+			q = 60 + rng.Uint64N(10)
+		}
+		values[i] = q<<k | rng.Uint64()&(1<<k-1)
+	}
+	return values
+}
+
+// TestReadRiceLongPartitions compares ReadRice with the reference over partitions long
+// enough to run many groups of symbols, leave them at an overlong symbol and come back.
+// A second pass cuts each stream at a random byte. dst must then hold nothing from the
+// symbol with the error on, although a group may have been decoded past it.
+func TestReadRiceLongPartitions(t *testing.T) {
+	for k := range uint(31) {
+		t.Run(fmt.Sprintf("k %d", k), func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewPCG(uint64(k), 0))
+			for range 80 {
+				w := NewWriter()
+				c := &riceCase{skip: rng.UintN(58), block: minReadBlock + rng.IntN(4096), tap: rng.IntN(numTapModes)}
+				w.WriteBits(rng.Uint64(), c.skip)
+				for range 3 {
+					values := longPartition(rng, rng.IntN(400), k)
+					writeFolded(w, k, values)
+					c.parts = append(c.parts, ricePart{k, len(values)})
+				}
+				w.WriteBits(rng.Uint64(), 40)
+				w.AlignByte()
+				c.data = w.Bytes()
+				checkReadRice[int32](t, c)
+				checkReadRice[int64](t, c)
+				for range 4 {
+					cut := *c
+					cut.data = c.data[:rng.IntN(len(c.data)+1)]
+					cut.source = rng.IntN(numSources)
+					checkReadRice[int32](t, &cut)
+				}
+			}
+		})
+	}
 }
 
 // FuzzReadRice is TestReadRiceMatchesSymbolReference on arbitrary bytes. spec holds
