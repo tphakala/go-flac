@@ -1,8 +1,9 @@
 package meta
 
 import (
+	"bytes"
 	"encoding/binary"
-	"fmt"
+	"strings"
 
 	flac "github.com/tphakala/go-flac"
 )
@@ -43,65 +44,64 @@ func EncodeVorbisComment(vendor string, comments []string) []byte {
 	return out
 }
 
+// Comments holds the comments of a VORBIS_COMMENT block as the stream codes them. As strings
+// they could take several times the size of the block: an empty comment is 4 bytes there, and
+// 16 in a []string on a 64-bit target. The zero value holds none.
+type Comments struct {
+	count int
+	coded []byte // count fields, see cutField
+}
+
+// Tags splits every comment at its first '='. It returns nil when there are none.
+func (c Comments) Tags() []flac.Tag {
+	if c.count == 0 {
+		return nil
+	}
+	tags := make([]flac.Tag, c.count)
+	r := c.coded
+	for i := range tags {
+		var field []byte
+		field, r, _ = cutField(r) // parseVorbisComment has found all of them
+		tags[i].Name, tags[i].Value, _ = strings.Cut(string(field), "=")
+	}
+	return tags
+}
+
+// cutField cuts a field off b: a 32-bit little-endian length and that many bytes. ok is false
+// when b is too short for it.
+func cutField(b []byte) (field, rest []byte, ok bool) {
+	if len(b) < 4 {
+		return nil, nil, false
+	}
+	n, rest := binary.LittleEndian.Uint32(b), b[4:]
+	if uint64(n) > uint64(len(rest)) {
+		return nil, nil, false
+	}
+	return rest[:n], rest[n:], true
+}
+
 // parseVorbisComment parses a FLAC VORBIS_COMMENT block body into its vendor string
-// and "NAME=value" comment strings. Every length field is validated against the
+// and its "NAME=value" comments. Every length field is validated against the
 // bytes remaining in the body, so a truncated or malformed block is rejected with
-// flac.ErrUnsupported rather than driving an out-of-range slice or an oversized
-// allocation. Trailing bytes after the last comment are ignored (some encoders pad).
-func parseVorbisComment(body []byte) (vendor string, comments []string, err error) {
-	r := body
-	takeU32 := func() (uint32, bool) {
-		if len(r) < 4 {
-			return 0, false
+// flac.ErrUnsupported rather than driving an out-of-range slice. Trailing bytes after
+// the last comment are ignored (some encoders pad).
+func parseVorbisComment(body []byte) (vendor string, comments Comments, err error) {
+	vb, r, ok := cutField(body)
+	if !ok || len(r) < 4 {
+		return "", Comments{}, flac.ErrUnsupported
+	}
+	count, coded := binary.LittleEndian.Uint32(r), r[4:]
+	// The count is checked before it drives the loop. Each comment takes at least the 4 bytes
+	// of its length.
+	if uint64(count) > uint64(len(coded)/4) {
+		return "", Comments{}, flac.ErrUnsupported
+	}
+	r = coded
+	for range count {
+		if _, r, ok = cutField(r); !ok {
+			return "", Comments{}, flac.ErrUnsupported
 		}
-		v := binary.LittleEndian.Uint32(r)
-		r = r[4:]
-		return v, true
 	}
-	take := func(n uint32) ([]byte, bool) {
-		if uint64(n) > uint64(len(r)) {
-			return nil, false
-		}
-		b := r[:n]
-		r = r[n:]
-		return b, true
-	}
-
-	vlen, ok := takeU32()
-	if !ok {
-		return "", nil, fmt.Errorf("meta: VORBIS_COMMENT truncated vendor length: %w", flac.ErrUnsupported)
-	}
-	vb, ok := take(vlen)
-	if !ok {
-		return "", nil, fmt.Errorf("meta: VORBIS_COMMENT truncated vendor string: %w", flac.ErrUnsupported)
-	}
-	vendor = string(vb)
-
-	count, ok := takeU32()
-	if !ok {
-		return "", nil, fmt.Errorf("meta: VORBIS_COMMENT truncated comment count: %w", flac.ErrUnsupported)
-	}
-	// Each comment needs at least its own 4-byte length field, so a count larger than
-	// len(r)/4 cannot be satisfied by the remaining body. Bounding the count here caps
-	// the make below against a crafted block declaring billions of comments.
-	if uint64(count) > uint64(len(r)/4) {
-		return "", nil, fmt.Errorf("meta: VORBIS_COMMENT comment count %d exceeds body length: %w", count, flac.ErrUnsupported)
-	}
-	// Pre-size to a small cap rather than the untrusted count. The guard above bounds
-	// count to len(r)/4, but that still lets a crafted block near the 24-bit block-size
-	// limit reserve millions of empty string headers (a ~4x blow-up over the on-disk
-	// bytes); append grows the slice from here as real comments are read.
-	comments = make([]string, 0, min(count, 1024))
-	for i := range count {
-		clen, ok := takeU32()
-		if !ok {
-			return "", nil, fmt.Errorf("meta: VORBIS_COMMENT truncated comment length: %w", flac.ErrUnsupported)
-		}
-		cb, ok := take(clen)
-		if !ok {
-			return "", nil, fmt.Errorf("meta: VORBIS_COMMENT truncated comment %d: %w", i, flac.ErrUnsupported)
-		}
-		comments = append(comments, string(cb))
-	}
-	return vendor, comments, nil
+	// A copy, so that the rest of the body is not kept with the comments.
+	return string(vb), Comments{count: int(count), coded: bytes.Clone(coded[:len(coded)-len(r)])}, nil
 }

@@ -168,9 +168,16 @@ func skipID3v2AndMagic(br *bitio.Reader) error {
 	return nil
 }
 
+// readBytes reads n bytes. n may be a length that only a block header claims, so the buffer
+// starts at 64 KiB at most and doubles each time the bytes have filled it. 64 KiB holds ten
+// hours of seek points at one every ten seconds. Of the seek tables and comment blocks in the
+// IETF corpus only 5 are larger, all of them made to be extreme.
 func readBytes(br *bitio.Reader, n int) ([]byte, error) {
-	out := make([]byte, n)
-	for i := range out {
+	out := make([]byte, 0, min(n, 64<<10))
+	for len(out) < n {
+		if len(out) == cap(out) {
+			out = append(make([]byte, 0, min(2*len(out), n)), out...)
+		}
 		b, err := br.ReadBits(8)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -178,7 +185,7 @@ func readBytes(br *bitio.Reader, n int) ([]byte, error) {
 			}
 			return nil, err
 		}
-		out[i] = byte(b)
+		out = append(out, byte(b))
 	}
 	return out, nil
 }

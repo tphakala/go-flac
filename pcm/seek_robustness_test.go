@@ -9,8 +9,10 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
+	"weak"
 
 	flac "github.com/tphakala/go-flac"
 	"github.com/tphakala/go-flac/internal/bitio"
@@ -167,12 +169,33 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 			if landed != c.want || !errors.Is(err, c.wantErr) {
 				t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, %v)", c.target, landed, err, c.want, c.wantErr)
 			}
+			if kept := cap(dec.probeBuf); kept > probeChunkMax {
+				t.Errorf("the seek keeps a window of %d bytes", kept)
+			}
 			if c.target == rangeFrameSamples {
 				if v := readChan0(t, dec, 1, 32); v <= maxProbeWindow {
 					t.Fatalf("first sample = %d, want the oversized residual", v)
 				}
 			}
 		})
+	}
+}
+
+// TestSeekWindowKept pins that a seek leaves a window of ordinary size for the next one, and
+// that nothing holds on to a larger one.
+func TestSeekWindowKept(t *testing.T) {
+	stream := wideMonoStream(t, 2*rangeFrameSamples, rangeFrameSamples, rangeFrameSamples,
+		rangeTestFrame(0, rangeTestSamples(0)), rangeTestFrame(1, rangeTestSamples(500)))
+	for _, size := range []int{probeChunkMax, probeChunkMax + 1} {
+		dec := mustDecoder(t, bytes.NewReader(stream))
+		dec.probeBuf = make([]byte, size) // the seek reads into it
+		window := weak.Make(&dec.probeBuf[0])
+		checkMonoSeek(t, dec, rangeFrameSamples+3, rangeFrameSamples+3, 32, 503)
+		runtime.GC()
+		if kept, want := window.Value() != nil, size <= probeChunkMax; kept != want {
+			t.Errorf("window of %d bytes kept: %v, want %v", size, kept, want)
+		}
+		runtime.KeepAlive(dec)
 	}
 }
 

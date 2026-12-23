@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"strings"
 
 	flac "github.com/tphakala/go-flac"
 	"github.com/tphakala/go-flac/internal/bitio"
@@ -38,11 +37,11 @@ type Decoder struct {
 	maxFrame     int              // STREAMINFO max frame size (0 unknown), seek-probe sizing
 	seekPoints   []meta.SeekPoint // parsed SEEKTABLE points (nil when absent); narrows seeks
 	vendor       string           // VORBIS_COMMENT vendor string ("" when absent)
-	comments     []string         // VORBIS_COMMENT "NAME=value" fields (nil when absent)
+	comments     meta.Comments    // VORBIS_COMMENT "NAME=value" fields (none when absent)
 
 	frame      frame.Frame
 	probeFrame frame.Frame  // scratch frame decoded by seek probes
-	probeBuf   []byte       // bytes the last seek probe read, emptied when a seek starts; reused
+	probeBuf   []byte       // bytes the last seek probe read, emptied when a seek starts; reused up to probeChunkMax
 	probeOff   int64        // absolute byte offset of probeBuf[0]
 	resyncR    bitio.Reader // reusable scratch reader for the resync scan (avoids per-probe alloc)
 	buf        []byte       // packed PCM backing buffer, reused across frames
@@ -126,8 +125,9 @@ func NewDecoder(r io.Reader, opts ...DecoderOption) (*Decoder, error) {
 // Reset reads from r's current position and does not reposition it; any read-ahead
 // buffered from a previous source is discarded. Retained buffers keep their
 // high-water size, so a decoder reused across streams of differing shapes holds
-// the largest buffer it has needed. As with NewDecoder, seeking requires r to be
-// an io.Seeker.
+// the largest buffer it has needed. The exception is the window that a seek reads
+// its source into, which is given up after the seek when it has grown past 1 MiB.
+// As with NewDecoder, seeking requires r to be an io.Seeker.
 //
 // On success the decoder behaves exactly as a fresh NewDecoder(r, opts...) would. If
 // Reset returns an error the decoder must not be used except through another Reset,
@@ -281,7 +281,7 @@ func (d *Decoder) clearStream() {
 	d.maxFrame = 0
 	d.seekPoints = nil
 	d.vendor = ""
-	d.comments = nil
+	d.comments = meta.Comments{}
 }
 
 // Info returns the stream's STREAMINFO-derived properties. It always describes the
@@ -311,17 +311,9 @@ func (d *Decoder) Vendor() string { return d.vendor }
 // duplicate names are preserved. Values are returned verbatim and are not validated as
 // UTF-8: a value stored by another tool as non-UTF-8 bytes is returned unchanged. The
 // go-flac encoder rejects non-UTF-8 values, so tags written by this package always
-// round-trip as valid UTF-8.
+// round-trip as valid UTF-8. Each call returns a fresh copy.
 func (d *Decoder) Tags() []flac.Tag {
-	if len(d.comments) == 0 {
-		return nil
-	}
-	tags := make([]flac.Tag, len(d.comments))
-	for i, c := range d.comments {
-		name, value, _ := strings.Cut(c, "=")
-		tags[i] = flac.Tag{Name: name, Value: value}
-	}
-	return tags
+	return d.comments.Tags()
 }
 
 // streamReadBlock is the size of the decoder's read buffer; each refill asks the
@@ -423,6 +415,11 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 	d.probeBuf = d.probeBuf[:0] // the source may have changed since the last seek read it
 	d.scanBudget = maxScanCost
 	fr, ok, err := d.searchFrame(sampleIndex)
+	if cap(d.probeBuf) > probeChunkMax {
+		// Long or damaged frames made it grow, and only the search needed it.
+		d.probeBuf = nil
+		d.resyncR.Reset(nil) // it reads from probeBuf
+	}
 	if err != nil {
 		return d.seekFailed(err)
 	}

@@ -3,11 +3,26 @@ package meta
 import (
 	"encoding/binary"
 	"errors"
-	"reflect"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
+	"weak"
 
 	flac "github.com/tphakala/go-flac"
 )
+
+// tagsOf returns what Tags must make of comments.
+func tagsOf(comments ...string) []flac.Tag {
+	if len(comments) == 0 {
+		return nil
+	}
+	tags := make([]flac.Tag, len(comments))
+	for i, c := range comments {
+		tags[i].Name, tags[i].Value, _ = strings.Cut(c, "=")
+	}
+	return tags
+}
 
 func TestEncodeVorbisCommentLayout(t *testing.T) {
 	vendor := "go-flac 1.1.0"
@@ -56,6 +71,8 @@ func TestVorbisCommentRoundTrip(t *testing.T) {
 		{"duplicate keys", "v", []string{"ARTIST=A", "ARTIST=B"}},
 		{"utf8 value", "v", []string{"TITLE=Sång=with=equals"}},
 		{"empty value", "v", []string{"COMMENT="}},
+		{"empty comments", "v", []string{"", "GENRE=G", ""}},
+		{"no name or no equals sign", "v", []string{"Live recording", "=nameless"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -67,15 +84,34 @@ func TestVorbisCommentRoundTrip(t *testing.T) {
 			if gotVendor != tc.vendor {
 				t.Errorf("vendor = %q, want %q", gotVendor, tc.vendor)
 			}
-			// A nil and an empty slice are equivalent for our purposes.
-			if len(gotComments) != len(tc.comments) {
-				t.Fatalf("comments = %v, want %v", gotComments, tc.comments)
-			}
-			if len(tc.comments) > 0 && !reflect.DeepEqual(gotComments, tc.comments) {
-				t.Errorf("comments = %v, want %v", gotComments, tc.comments)
+			if got, want := gotComments.Tags(), tagsOf(tc.comments...); !slices.Equal(got, want) || (got == nil) != (want == nil) {
+				t.Errorf("tags = %q, want %q", got, want)
 			}
 		})
 	}
+}
+
+// TestCommentsHoldOnlyTheirBytes pins that padding after the last comment is not taken for
+// one, and that neither the padding nor a long vendor string is kept with the comments.
+func TestCommentsHoldOnlyTheirBytes(t *testing.T) {
+	const comment = "DATE=2026"
+	body := append(EncodeVorbisComment(strings.Repeat("v", 1<<16), []string{comment}), make([]byte, 1<<16)...)
+	block := weak.Make(&body[0])
+	_, comments, err := parseVorbisComment(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := comments.Tags(), tagsOf(comment); !slices.Equal(got, want) {
+		t.Errorf("tags = %q, want %q", got, want)
+	}
+	if n := cap(comments.coded); n > 64 {
+		t.Errorf("a comment of %d bytes keeps %d", len(comment), n)
+	}
+	runtime.GC()
+	if block.Value() != nil {
+		t.Error("the comments point into the block and keep all of it")
+	}
+	runtime.KeepAlive(comments)
 }
 
 func TestParseVorbisCommentRejectsTruncation(t *testing.T) {
@@ -92,14 +128,11 @@ func TestParseVorbisCommentRejectsTruncation(t *testing.T) {
 }
 
 func TestParseVorbisCommentRejectsHugeCount(t *testing.T) {
-	// A body declaring a huge comment count but carrying no comment bodies must be
-	// rejected before the make, not drive a multi-gigabyte allocation.
+	// A body that declares more comments than it carries must be rejected: Tags allocates
+	// by the count.
 	body := make([]byte, 4+0+4)
 	binary.LittleEndian.PutUint32(body[0:], 0)          // vendor_length = 0
 	binary.LittleEndian.PutUint32(body[4:], 0xFFFFFFFF) // count = 4 billion
-	// Assert the specific sentinel, not just err != nil: without the count guard this
-	// would attempt a ~68 GB make and crash the process rather than reject cleanly, so
-	// pinning ErrUnsupported proves the rejection is the guard's decision.
 	if _, _, err := parseVorbisComment(body); !errors.Is(err, flac.ErrUnsupported) {
 		t.Fatalf("expected ErrUnsupported for an impossible comment count, got %v", err)
 	}
