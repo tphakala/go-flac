@@ -652,8 +652,8 @@ func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error
 //
 // It always starts at the first frame, so the outcome does not depend on the frame that
 // made it necessary. When there are not enough good frames to tell it returns the error
-// for what follows the first one, and an error from the source as it is; either way it
-// stores nothing. It leaves some other frame in d.probeFrame.
+// for what follows the first one and stores nothing. It leaves some other frame in
+// d.probeFrame.
 func (d *Decoder) learnNumbering() error {
 	first, res, err := d.probe(d.audioStart)
 	if err == nil && res != frame.FrameFound {
@@ -669,9 +669,6 @@ func (d *Decoder) learnNumbering() error {
 	}
 	if res != frame.FrameFound {
 		_, err = d.decodeAt(first.end) // as above
-		if err != nil && !isStreamError(err) {
-			return err
-		}
 	}
 	// A probe that gives up, at its largest window or on the budget, does not show that no
 	// other good frame is left.
@@ -777,13 +774,6 @@ func cutFrameError(err error) error {
 		return fmt.Errorf("%w: %w", flac.ErrTruncatedStream, err)
 	}
 	return err
-}
-
-// isStreamError reports whether an error of decodeAt is about the bytes of the stream, and
-// not about reading them from the source.
-func isStreamError(err error) bool {
-	return errors.Is(err, flac.ErrTruncatedStream) || errors.Is(err, flac.ErrCRCMismatch) ||
-		errors.Is(err, flac.ErrUnsupported) || errors.Is(err, flac.ErrSampleOutOfRange)
 }
 
 // checkFrameStreamInfo returns an error wrapping flac.ErrStreamInfoMismatch when

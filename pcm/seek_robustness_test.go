@@ -232,8 +232,8 @@ func (f *failBlockAt) Read(p []byte) (int, error) {
 	return f.Reader.Read(p)
 }
 
-// TestSeekLearningSourceError pins that a read error while a seek learns the numbering is
-// returned as it is and leaves no guess behind for the retry.
+// TestSeekLearningSourceError pins that a read error while a seek learns the numbering
+// fails the seek and leaves no guess behind for the retry.
 func TestSeekLearningSourceError(t *testing.T) {
 	const block = rangeFrameSamples
 	stream := wideMonoStream(t, block, 2*block,
@@ -453,12 +453,15 @@ func TestSeekLearnsFrameNumbering(t *testing.T) {
 	}
 }
 
-// TestSeekNumberingWithCutSecondFrame pins what a seek does when the source ends inside
-// the second frame. Number 0 is sample 0 however the frames are numbered, so the first
-// frame is still found; with any other number the seek reports what follows that frame.
-func TestSeekNumberingWithCutSecondFrame(t *testing.T) {
-	stream, _, samples := numberedStream(t, 100, 4608, []int{4608, 2304}, byIndex)
+// TestSeekNumberingWithOneGoodFrame pins what a seek does when only the first frame is
+// good. Number 0 is sample 0 however the frames are numbered, so that frame is still found,
+// whether the next one is cut or damaged; with any other number the seek reports what
+// follows it.
+func TestSeekNumberingWithOneGoodFrame(t *testing.T) {
+	stream, offs, samples := numberedStream(t, 100, 4608, []int{4608, 2304}, byIndex)
 	checkMonoSeek(t, mustDecoder(t, bytes.NewReader(stream[:len(stream)-3])), 100, 100, 16, samples[100])
+	damageFrames(stream, offs, 1, 2)
+	checkMonoSeek(t, mustDecoder(t, bytes.NewReader(stream)), 100, 100, 16, samples[100])
 
 	fromSeven := func(i, _ int) uint64 { return uint64(i) + 7 }
 	stream, _, _ = numberedStream(t, 100, 4608, []int{4608, 2304}, fromSeven)
