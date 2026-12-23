@@ -46,10 +46,10 @@ func ReadRice[T ~int32 | ~int64](r *Reader, dst []T, k uint) (over bool, err err
 // it did not decode, so the general path meets the end of the stream at the same symbol,
 // with the same bits left, as it would without this loop.
 func readRiceBuffered[T ~int32 | ~int64](r *Reader, dst []T, k uint) (n int, high uint64) {
-	// A full accumulator has no room for a refill, and its shift counts would reach
-	// 64. No call leaves one behind; if one did, the general path would take the first
-	// symbol.
-	if r.nbits > 63 {
+	// Without 8 bytes to load there is nothing to do here. A full accumulator has no room
+	// for a refill, and its shift counts would reach 64. No call leaves one behind; if one
+	// did, the general path would take the first symbol.
+	if r.w-r.r < 8 || r.nbits > 63 {
 		return 0, 0
 	}
 	buf, acc, nbits := r.buf[r.r:r.w], r.acc, r.nbits
@@ -84,10 +84,18 @@ func readRiceBuffered[T ~int32 | ~int64](r *Reader, dst []T, k uint) (n int, hig
 // when T is 32 bits wide.
 //
 // readRice32, one per architecture, has the same contract for []int32, with a kernel where
-// there is one. It reads the same values, but when the bytes run out it can stop at another
-// symbol, earlier or later, because it tops up at other places. A kernel loads only from buf
-// and stores only to dst, and either may be empty. It leaves the elements of dst from n on
-// alone, because ReadRice hands dst to its caller after an error too.
+// there is one. It reads the same values, but tops up at other places. The bytes it loaded and
+// the bits it has left can therefore differ, and when the bytes run out it can stop at another
+// symbol, earlier or later. A kernel loads only from buf and stores only to dst, and either may
+// be empty. An element of dst from n on keeps its value or becomes 0, because ReadRice hands
+// dst to its caller after an error too.
+//
+// The kernels decode a group of symbols for every top-up and check only once that the
+// accumulator held them all: 4 symbols up to k = 10, which leaves 12 of the 56 bits to their
+// quotients, and 3 up to k = 15, which leaves 8. In recordings of music and of birds at most
+// 0.7% of the groups did not fit. Such a group is decoded again one symbol at a time, and so
+// are the symbols of a larger k and the last few of dst, too few for a group. A folded value
+// of a group cannot reach 2^32: its quotient is at most 63 and k at most 15.
 //
 // The accumulator is refilled with 8 bytes at once, but only the whole bytes that fit
 // are counted in nbits. The bits below nbits are then a preview of the next byte.

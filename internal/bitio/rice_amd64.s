@@ -2,6 +2,189 @@
 
 #include "textflag.h"
 
+// TOPUP loads the next 8 bytes, tops the accumulator AX up to 56..63 valid bits (DX) and
+// moves SI past the whole bytes that fit. The bits below the valid ones are then a preview
+// of the next byte, which the next load puts in the same place again.
+#define TOPUP(t) \
+	MOVQ   (SI), t    \
+	BSWAPQ t          \
+	SHRXQ  DX, t, t   \
+	ORQ    t, AX      \
+	MOVQ   DX, t      \
+	XORQ   $63, t     \
+	SHRQ   $3, t      \
+	ADDQ   t, SI      \
+	ORQ    $56, DX
+
+// SYMBOL takes one symbol of a group off AX. val gets its folded value plus 1<<k, because
+// the stop bit stays in. DX loses only the zeros of the quotient: the k+1 bits behind them
+// come off once for the whole group. AX moves on in two shifts, and the first does not wait
+// for LZCNTQ, so the next symbol starts a cycle earlier than with a shift of val.
+#define SYMBOL(val) \
+	LZCNTQ AX, R13        \
+	SHLXQ  R13, AX, val   \
+	SHLXQ  R10, AX, AX    \
+	SUBQ   R13, DX        \
+	SHLXQ  R13, AX, AX    \
+	SHRXQ  R11, val, val  \
+	SHLXQ  CX, R13, R13   \
+	ADDQ   R13, val
+
+// PAIR takes two symbols off AX. The first goes to the low half of val, the second to the
+// high half.
+#define PAIR(val) \
+	SYMBOL(val)    \
+	SYMBOL(BX)     \
+	SHLQ $32, BX   \
+	ORQ  BX, val
+
+// UNFOLD turns the values of four symbols, two in each of a and b with the first one in the
+// low half, into residuals in X0. stops holds what SYMBOL left in every value.
+#define UNFOLD(a, b, stops) \
+	VMOVQ       a, X0         \
+	VMOVQ       b, X1         \
+	VPUNPCKLQDQ X1, X0, X0    \
+	VPSUBD      stops, X0, X0 \
+	VPSRLD      $1, X0, X1    \
+	VPAND       X7, X0, X0    \
+	VPSUBD      X0, X6, X0    \
+	VPXOR       X1, X0, X0
+
+// func readRice32AVX2(dst []int32, buf []byte, k uint, acc uint64, nbits uint) (n, pos int, accOut uint64, nbitsOut uint, high uint64)
+//
+// The comment of readRiceGo describes the contract and the groups.
+//
+// The values of a group are put together in two registers and unfolded as a vector. A group
+// of 3 leaves the fourth lane 0 and stores all four, which is why it needs room for four.
+//
+// AX = accumulator, DX = its valid bits, CX = k, R10 = k+1, R11 = 63-k, SI = next byte,
+// DI = end of dst, R8 = minus the symbols left, R15 = bits of a group without its zeros,
+// X4 and X5 = 1<<k in three and in four lanes, X6 = 0, X7 = 1 in every lane. BX, R9, R12 and
+// R13 are scratch.
+TEXT ·readRice32AVX2(SB), NOSPLIT, $32-112
+	MOVQ dst_base+0(FP), DI
+	MOVQ dst_len+8(FP), R8
+	LEAQ (DI)(R8*4), DI
+	NEGQ R8
+	MOVQ buf_base+24(FP), SI
+	MOVQ buf_len+32(FP), R12
+	LEAQ -8(SI)(R12*1), R12
+	MOVQ R12, last-8(SP)             // last byte a load may start at; below 0 for a nil buf
+	MOVQ k+48(FP), CX
+	MOVQ acc+56(FP), AX
+	MOVQ nbits+64(FP), DX
+	LEAQ 1(CX), R10
+	MOVQ $63, R11
+	SUBQ CX, R11
+	XORL R12, R12
+	MOVQ R12, high-16(SP)
+	VPCMPEQD X7, X7, X7
+	VPSRLD $31, X7, X7
+	VPXOR X6, X6, X6
+	MOVL $1, R12
+	SHLXL CX, R12, R12
+	VMOVD R12, X5
+	VPBROADCASTD X5, X5
+	VPSRLDQ $4, X5, X4
+
+next:
+	CMPQ SI, last-8(SP)
+	JGT  done
+	CMPQ R8, $-4
+	JGT  single
+	CMPQ CX, $10
+	JHI  three
+	LEAQ (R10*4), R15
+
+four:
+	TOPUP(R13)
+	MOVQ AX, acc-24(SP)
+	MOVQ DX, nbits-32(SP)
+	SUBQ R15, DX
+	PAIR(R9)
+	PAIR(R12)
+	TESTQ DX, DX
+	JLT  undo                        // the group took more bits than there were
+	UNFOLD(R9, R12, X5)
+	VMOVDQU X0, (DI)(R8*4)
+	ADDQ $4, R8
+	CMPQ SI, last-8(SP)
+	JGT  done
+	CMPQ R8, $-4
+	JLE  four
+	JMP  single
+
+three:
+	CMPQ CX, $15
+	JHI  single
+	LEAQ (R10)(R10*2), R15
+
+threes:
+	TOPUP(R13)
+	MOVQ AX, acc-24(SP)
+	MOVQ DX, nbits-32(SP)
+	SUBQ R15, DX
+	PAIR(R9)
+	SYMBOL(R12)
+	TESTQ DX, DX
+	JLT  undo
+	UNFOLD(R9, R12, X4)
+	VMOVDQU X0, (DI)(R8*4)           // the fourth is 0 and overwritten by the next symbol
+	ADDQ $3, R8
+	CMPQ SI, last-8(SP)
+	JGT  done
+	CMPQ R8, $-4
+	JLE  threes
+
+single:
+	TESTQ R8, R8
+	JEQ  done
+	TOPUP(R13)
+	JMP  first
+
+undo:
+	MOVQ acc-24(SP), AX
+	MOVQ nbits-32(SP), DX
+first:
+	LZCNTQ AX, R13
+	LEAQ (R10)(R13*1), R15           // bits of the symbol
+	CMPQ R15, DX
+	JHI  done                        // longer than a topped-up accumulator
+	JMP  decode
+symbol:
+	// With other code in front of it, this loop took 4.2 ns per symbol at k = 20 on an i5-7260U
+	// instead of 2.8: its closing branch then crossed a 32-byte boundary.
+	LZCNTQ AX, R13
+	LEAQ (R10)(R13*1), R15
+	CMPQ R15, DX
+	JHI  next
+decode:
+	SUBQ  R15, DX
+	SHLXQ R13, AX, R9                // the stop bit on top
+	SHLXQ R15, AX, AX
+	SHRXQ R11, R9, R9
+	SHLXQ CX, R13, R13
+	BZHIQ CX, R9, R9                 // remainder
+	ORQ   R13, R9                    // folded value
+	ORQ   R9, high-16(SP)
+	SHRQ  $1, R9
+	SBBL  R13, R13
+	XORL  R13, R9
+	MOVL  R9, (DI)(R8*4)
+	INCQ  R8
+	JNZ   symbol
+
+done:
+	ADDQ dst_len+8(FP), R8
+	MOVQ R8, n+72(FP)
+	SUBQ buf_base+24(FP), SI
+	MOVQ SI, pos+80(FP)
+	MOVQ AX, accOut+88(FP)
+	MOVQ DX, nbitsOut+96(FP)
+	MOVQ high-16(SP), R12
+	MOVQ R12, high+104(FP)
+	RET
+
 // APPEND adds the low len bits of code, at most 56, to the pending bits in AX and stores
 // all whole bytes. DX counts the pending bits and is below 8 on entry and on exit. Bits of
 // AX above them hold anything: the shift before the store drops them.
