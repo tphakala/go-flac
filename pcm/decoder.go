@@ -41,7 +41,7 @@ type Decoder struct {
 
 	frame      frame.Frame
 	probeFrame frame.Frame  // scratch frame decoded by seek probes
-	probeBuf   []byte       // bytes the last seek probe read, emptied when a seek starts; reused
+	probeBuf   []byte       // bytes the last seek probe read, emptied when a seek starts; reused up to probeChunkMax
 	probeOff   int64        // absolute byte offset of probeBuf[0]
 	resyncR    bitio.Reader // reusable scratch reader for the resync scan (avoids per-probe alloc)
 	buf        []byte       // packed PCM backing buffer, reused across frames
@@ -414,6 +414,11 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 	d.probeBuf = d.probeBuf[:0] // the source may have changed since the last seek read it
 	d.scanBudget = maxScanCost
 	fr, ok, err := d.searchFrame(sampleIndex)
+	if cap(d.probeBuf) > probeChunkMax {
+		// One long or damaged frame made it grow, and only the search needed it.
+		d.probeBuf = nil
+		d.resyncR.Reset(nil) // it reads from probeBuf
+	}
 	if err != nil {
 		return d.seekFailed(err)
 	}
