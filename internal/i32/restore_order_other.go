@@ -12,3 +12,6 @@ const maxScalarRestoreOrder = 7
 // int32 scalar kernels (lpc_small_narrow.go). It matches maxScalarRestoreOrder;
 // NOT MEASURED on these builds.
 const maxScalarRestoreOrderNarrow = 7
+
+// A routing ceiling above what lpcRestoreGoNarrow handles would not compile.
+const _ = uint(maxLPCRestoreOrder - maxScalarRestoreOrderNarrow)

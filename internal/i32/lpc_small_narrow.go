@@ -12,13 +12,11 @@ package i32
 // unrolled kernel; a per-architecture ceiling above that runs lpcRestoreGoNarrow.
 
 // maxScalarKernelOrderNarrow is the largest order with a specialized narrow
-// kernel. Which orders LPCRestoreNarrow routes to int32 code is per architecture:
-// maxScalarRestoreOrderNarrow in i32_amd64.go, i32_arm64.go, restore_order_arm.go
-// and restore_order_other.go.
+// kernel. Which orders LPCRestoreNarrow routes to int32 code is per architecture, and
+// on arm64 per core generation: maxScalarRestoreOrderNarrow in i32_amd64.go,
+// i32_arm64.go, restore_order_arm.go and restore_order_other.go, each with an
+// assertion that lpcRestoreGoNarrow handles the ceiling.
 const maxScalarKernelOrderNarrow = 12
-
-// A routing ceiling above what lpcRestoreGoNarrow handles would not compile.
-const _ = uint(maxLPCRestoreOrder - maxScalarRestoreOrderNarrow)
 
 // lpcRestoreScalarNarrow restores with the specialized narrow kernel for orders
 // 1..maxScalarKernelOrderNarrow. Other orders run LPCRestore, so a direct call

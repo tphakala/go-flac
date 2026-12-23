@@ -9,6 +9,9 @@ import (
 	"github.com/tphakala/simd/cpu"
 )
 
+// encodeGate is the variable lpcResidualEncodeI32 gates its kernel on.
+var encodeGate = &hasNEON
+
 // fillDiffSrc fills src with values that exercise the sign bit and force the
 // residual to wrap int32 at the extremes.
 func fillDiffSrc(src []int32) {
@@ -167,9 +170,10 @@ func TestCumsumNEON_NoOverwrite(t *testing.T) {
 	}
 }
 
-// TestNEONKernels_AllocFree asserts each NEON kernel runs allocation-free, the
+// TestNEONKernels_AllocFree asserts the NEON kernels run allocation-free, the
 // repo's zero-allocation contract enforced directly at the kernel boundary
-// (the public-API alloc tests cover the dispatch, these cover the kernels).
+// (the public-API alloc tests cover the dispatch, these cover the kernels, except
+// for the LPC ones, which TestLPC_AllocFree covers with their dispatchers).
 func TestNEONKernels_AllocFree(t *testing.T) {
 	if !cpu.ARM64.NEON {
 		t.Skip("NEON not available")
@@ -198,61 +202,10 @@ func TestNEONKernels_AllocFree(t *testing.T) {
 		{"minMaxNEON", func() { _, _ = minMaxNEON(a) }},
 		{"fixedAbsSums32NEON", func() { fixedAbsSums32NEON(a[:n-4], &fasSums) }}, // takes 4+8m samples
 		{"riceSums8NEON", func() { riceSums8NEON(&riceSums, a, 0) }},
-		{"lpcResidualEncodeNEON", func() { lpcResidualEncodeNEON(dst, a, lpcAllocCoeffs, 12) }},
 	}
 	for _, c := range checks {
 		if got := testing.AllocsPerRun(100, c.fn); got != 0 {
 			t.Errorf("%s allocated %v times per run, want 0", c.name, got)
-		}
-	}
-}
-
-func TestLPCResidualEncodeNEON_ParityWithGo(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	for _, n := range paritySizes {
-		samples := make([]int32, n)
-		fillLPCSamples(samples)
-		for _, coeffs := range lpcCoeffSets() {
-			order := len(coeffs)
-			if n-order < minNEONElements {
-				continue // the dispatch routes these to the Go path
-			}
-			for _, shift := range lpcShifts {
-				gotNEON := make([]int32, n)
-				gotGo := make([]int32, n)
-				lpcResidualEncodeNEON(gotNEON, samples, coeffs, shift)
-				lpcResidualEncodeGo(gotGo, samples, coeffs, shift)
-				for i := range gotGo {
-					if gotNEON[i] != gotGo[i] {
-						t.Fatalf("n=%d order=%d shift=%d lpcResidualEncodeNEON[%d] = %d, want %d (Go)",
-							n, order, shift, i, gotNEON[i], gotGo[i])
-					}
-				}
-			}
-		}
-	}
-}
-
-// TestLPCResidualEncodeNEON_NoOverwrite guards the scalar tail: an order-4
-// predictor over 23 outputs is 4 full 4-output blocks plus a 3-output tail.
-func TestLPCResidualEncodeNEON_NoOverwrite(t *testing.T) {
-	if !cpu.ARM64.NEON {
-		t.Skip("NEON not available")
-	}
-	const n = 23
-	coeffs := []int32{8000, -5000, 2000, -512}
-	samples := make([]int32, n)
-	fillLPCSamples(samples)
-	res := make([]int32, n+4)
-	for i := range res {
-		res[i] = math.MaxInt32 // sentinel
-	}
-	lpcResidualEncodeNEON(res[:n], samples, coeffs, 9)
-	for i := n; i < len(res); i++ {
-		if res[i] != math.MaxInt32 {
-			t.Errorf("lpcResidualEncodeNEON wrote past end at res[%d] = %d", i, res[i])
 		}
 	}
 }
@@ -310,11 +263,17 @@ func TestMinMaxNEON_ParityWithGo(t *testing.T) {
 	}
 }
 
-// wantMaxScalarRestoreOrderNarrow is the narrow scalar ceiling measured for this
-// architecture (see the table at maxScalarRestoreOrderNarrow). It is a literal
+// wantMaxScalarRestoreOrderNarrow is the narrow scalar ceiling measured for this core
+// generation (see the tables at maxScalarRestoreOrderNarrow). The values are literals
 // so that a retune has to change the test as well, which keeps
-// TestLPCRestoreNarrow_EdgeOfPredicate from comparing the constant with itself.
-const wantMaxScalarRestoreOrderNarrow = 5
+// TestLPCRestoreNarrow_EdgeOfPredicate from comparing the variable with itself. A
+// machine reaches both with a second run under SIMD_DISABLE=dotprod.
+var wantMaxScalarRestoreOrderNarrow = func() int {
+	if cpu.ARM64.DOTPROD {
+		return 5
+	}
+	return 10
+}()
 
 func TestMaxScalarRestoreOrderNarrow_IsTheMeasuredCeiling(t *testing.T) {
 	if maxScalarRestoreOrderNarrow != wantMaxScalarRestoreOrderNarrow {

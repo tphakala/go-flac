@@ -9,6 +9,9 @@ import (
 	"github.com/tphakala/simd/cpu"
 )
 
+// encodeGate is the variable lpcResidualEncodeI32 gates its kernel on.
+var encodeGate = &hasAVX2
+
 // fillDiffSrc fills src with values that exercise the sign bit and force the
 // residual to wrap int32 at the extremes, so a kernel that handled overflow
 // differently than Go would be caught.
@@ -189,9 +192,10 @@ func TestDiff1AVX2_NoOverwrite(t *testing.T) {
 	}
 }
 
-// TestAVX2Kernels_AllocFree asserts each AVX2 kernel runs allocation-free, the
+// TestAVX2Kernels_AllocFree asserts the AVX2 kernels run allocation-free, the
 // repo's zero-allocation contract enforced directly at the kernel boundary
-// (the public-API alloc tests cover the dispatch, these cover the kernels).
+// (the public-API alloc tests cover the dispatch, these cover the kernels, except
+// for the LPC ones, which TestLPC_AllocFree covers with their dispatchers).
 func TestAVX2Kernels_AllocFree(t *testing.T) {
 	if !cpu.X86.AVX2 {
 		t.Skip("AVX2 not available")
@@ -220,63 +224,10 @@ func TestAVX2Kernels_AllocFree(t *testing.T) {
 		{"minMaxAVX2", func() { _, _ = minMaxAVX2(a) }},
 		{"fixedAbsSums32AVX2", func() { fixedAbsSums32AVX2(a[:n-4], &fasSums) }}, // takes 4+8m samples
 		{"riceSums8AVX2", func() { riceSums8AVX2(&riceSums, a, 0) }},
-		{"lpcResidualEncodeAVX2", func() { lpcResidualEncodeAVX2(dst, a, lpcAllocCoeffs, 12) }},
 	}
 	for _, c := range checks {
 		if got := testing.AllocsPerRun(100, c.fn); got != 0 {
 			t.Errorf("%s allocated %v times per run, want 0", c.name, got)
-		}
-	}
-}
-
-func TestLPCResidualEncodeAVX2_ParityWithGo(t *testing.T) {
-	if !cpu.X86.AVX2 {
-		t.Skip("AVX2 not available")
-	}
-	for _, n := range paritySizes {
-		samples := make([]int32, n)
-		fillLPCSamples(samples)
-		for _, coeffs := range lpcCoeffSets() {
-			order := len(coeffs)
-			if n-order < minAVXElements {
-				continue // the dispatch routes these to the Go path; the kernel
-				// assumes order >= 1 and at least one full 8-output block.
-			}
-			for _, shift := range lpcShifts {
-				gotAVX := make([]int32, n)
-				gotGo := make([]int32, n)
-				lpcResidualEncodeAVX2(gotAVX, samples, coeffs, shift)
-				lpcResidualEncodeGo(gotGo, samples, coeffs, shift)
-				for i := range gotGo {
-					if gotAVX[i] != gotGo[i] {
-						t.Fatalf("n=%d order=%d shift=%d lpcResidualEncodeAVX2[%d] = %d, want %d (Go)",
-							n, order, shift, i, gotAVX[i], gotGo[i])
-					}
-				}
-			}
-		}
-	}
-}
-
-// TestLPCResidualEncodeAVX2_NoOverwrite guards the scalar tail: an order-4
-// predictor over 23 samples is 2 full 8-output blocks plus a 3-output tail, so a
-// kernel that ran past n would be caught here.
-func TestLPCResidualEncodeAVX2_NoOverwrite(t *testing.T) {
-	if !cpu.X86.AVX2 {
-		t.Skip("AVX2 not available")
-	}
-	const n = 23
-	coeffs := []int32{8000, -5000, 2000, -512}
-	samples := make([]int32, n)
-	fillLPCSamples(samples)
-	res := make([]int32, n+4)
-	for i := range res {
-		res[i] = math.MaxInt32 // sentinel
-	}
-	lpcResidualEncodeAVX2(res[:n], samples, coeffs, 9)
-	for i := n; i < len(res); i++ {
-		if res[i] != math.MaxInt32 {
-			t.Errorf("lpcResidualEncodeAVX2 wrote past end at res[%d] = %d", i, res[i])
 		}
 	}
 }
