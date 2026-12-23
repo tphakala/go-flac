@@ -125,8 +125,9 @@ func NewDecoder(r io.Reader, opts ...DecoderOption) (*Decoder, error) {
 // Reset reads from r's current position and does not reposition it; any read-ahead
 // buffered from a previous source is discarded. Retained buffers keep their
 // high-water size, so a decoder reused across streams of differing shapes holds
-// the largest buffer it has needed. As with NewDecoder, seeking requires r to be
-// an io.Seeker.
+// the largest buffer it has needed. The exception is the window that a seek reads
+// its source into, which is given up after the seek when it has grown past 1 MiB.
+// As with NewDecoder, seeking requires r to be an io.Seeker.
 //
 // On success the decoder behaves exactly as a fresh NewDecoder(r, opts...) would. If
 // Reset returns an error the decoder must not be used except through another Reset,
@@ -415,7 +416,7 @@ func (d *Decoder) SeekToSample(sampleIndex int64) (int64, error) {
 	d.scanBudget = maxScanCost
 	fr, ok, err := d.searchFrame(sampleIndex)
 	if cap(d.probeBuf) > probeChunkMax {
-		// One long or damaged frame made it grow, and only the search needed it.
+		// Long or damaged frames made it grow, and only the search needed it.
 		d.probeBuf = nil
 		d.resyncR.Reset(nil) // it reads from probeBuf
 	}
