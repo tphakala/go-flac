@@ -18,17 +18,23 @@ import (
 // tag) would escape all of them.
 var asmSuffixes = []string{"_amd64.s", "_arm64.s"}
 
-// asmFiles returns the path of every assembly file in the module. It skips testdata and
-// directories that start with a dot, which can hold other checkouts of the module.
+// asmFiles returns the path of every assembly file in the module. It leaves out what the
+// go command leaves out of ./...: testdata, vendor, directories that start with a dot or
+// an underscore, and other modules below this one.
 func asmFiles(t *testing.T) []string {
 	t.Helper()
 	var files []string
-	err := fs.WalkDir(os.DirFS("."), ".", func(path string, d fs.DirEntry, err error) error {
+	module := os.DirFS(".")
+	err := fs.WalkDir(module, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == "testdata" || path != "." && strings.HasPrefix(d.Name(), ".")) {
-			return fs.SkipDir
+		if d.IsDir() && path != "." {
+			_, statErr := fs.Stat(module, path+"/go.mod")
+			otherModule := statErr == nil
+			if name := d.Name(); otherModule || name == "testdata" || name == "vendor" || name[0] == '.' || name[0] == '_' {
+				return fs.SkipDir
+			}
 		}
 		if strings.HasSuffix(path, ".s") {
 			files = append(files, path)
