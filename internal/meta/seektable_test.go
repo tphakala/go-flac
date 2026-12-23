@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"testing"
 
-	flac "github.com/tphakala/go-flac"
 	"github.com/tphakala/go-flac/internal/bitio"
 )
 
@@ -28,17 +27,8 @@ func TestParseSeekTableDropsPlaceholders(t *testing.T) {
 }
 
 func TestReadMetadataParsesSeekTable(t *testing.T) {
-	si := flac.StreamInfo{SampleRate: 44100, Channels: 2, BitDepth: 16}
-	var buf bytes.Buffer
-	buf.Write([]byte("fLaC"))
-	siBody := EncodeStreamInfo(si, 4096, 4096, 0, 0)
-	buf.Write(EncodeBlockHeader(false, typeStreamInfo, len(siBody))) // last=0
-	buf.Write(siBody)
-	stBody := EncodeSeekPoints([]SeekPoint{{SampleNumber: 0, ByteOffset: 0, FrameSamples: 4096}})
-	buf.Write(EncodeBlockHeader(true, TypeSeekTable, len(stBody))) // last=1
-	buf.Write(stBody)
-
-	sm, err := ReadMetadata(bitio.NewReader(bytes.NewReader(buf.Bytes())))
+	body := EncodeSeekPoints([]SeekPoint{{SampleNumber: 0, ByteOffset: 0, FrameSamples: 4096}})
+	sm, err := ReadMetadata(bitio.NewReader(bytes.NewReader(streamWithBlock(TypeSeekTable, len(body), body))))
 	if err != nil {
 		t.Fatal(err)
 	}

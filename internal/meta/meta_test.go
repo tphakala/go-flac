@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"runtime"
 	"testing"
 
 	flac "github.com/tphakala/go-flac"
@@ -95,6 +96,54 @@ func TestTruncatedMetadataIsUnexpectedEOF(t *testing.T) {
 	br := bitio.NewReader(bytes.NewReader([]byte("fLaC")))
 	if _, err := ReadMetadata(br); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("want io.ErrUnexpectedEOF, got %v", err)
+	}
+}
+
+// streamWithBlock returns the metadata of a stream that has one block after STREAMINFO. The
+// block header claims a body of length bytes, whatever the body is.
+func streamWithBlock(btype, length int, body []byte) []byte {
+	data := buildStreamInfoOnly(4096, 4096, 44100, 2, 16, 0, [16]byte{})
+	data[4] &^= 0x80 // STREAMINFO is not the last block
+	data = append(data, EncodeBlockHeader(true, btype, length)...)
+	return append(data, body...)
+}
+
+// TestBlockLengthClaimAllocatesNothing pins that the buffer of a block grows with the bytes
+// that arrive, not with the length that the block header claims.
+func TestBlockLengthClaimAllocatesNothing(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		btype int
+	}{{"SEEKTABLE", TypeSeekTable}, {"VORBIS_COMMENT", TypeVorbisComment}} {
+		t.Run(c.name, func(t *testing.T) {
+			data := streamWithBlock(c.btype, MaxMetadataBodyLen, make([]byte, 100))
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := ReadMetadata(bitio.NewReader(bytes.NewReader(data)))
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("ReadMetadata = %v, want io.ErrUnexpectedEOF", err)
+			}
+			if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
+				t.Errorf("a stream of %d bytes made ReadMetadata allocate %d", len(data), got)
+			}
+		})
+	}
+}
+
+// TestReadBytes reads lengths on both sides of those at which the buffer is full and grows.
+func TestReadBytes(t *testing.T) {
+	const first = 64 << 10
+	src := make([]byte, 5*first)
+	for i := range src {
+		src[i] = byte(i ^ i>>8 ^ i>>16)
+	}
+	for _, n := range []int{0, 1, first, first + 1, 2 * first, 2*first + 1, len(src)} {
+		br := bitio.NewReader(bytes.NewReader(src))
+		got, err := readBytes(br, n)
+		if err != nil || !bytes.Equal(got, src[:n]) || cap(got) > n || br.BytesRead() != int64(n) {
+			t.Errorf("readBytes(%d) returned %d bytes in a buffer of %d, %v, and read %d", n, len(got), cap(got), err, br.BytesRead())
+		}
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"strings"
 
 	flac "github.com/tphakala/go-flac"
 	"github.com/tphakala/go-flac/internal/bitio"
@@ -38,7 +37,7 @@ type Decoder struct {
 	maxFrame     int              // STREAMINFO max frame size (0 unknown), seek-probe sizing
 	seekPoints   []meta.SeekPoint // parsed SEEKTABLE points (nil when absent); narrows seeks
 	vendor       string           // VORBIS_COMMENT vendor string ("" when absent)
-	comments     []string         // VORBIS_COMMENT "NAME=value" fields (nil when absent)
+	comments     meta.Comments    // VORBIS_COMMENT "NAME=value" fields (none when absent)
 
 	frame      frame.Frame
 	probeFrame frame.Frame  // scratch frame decoded by seek probes
@@ -281,7 +280,7 @@ func (d *Decoder) clearStream() {
 	d.maxFrame = 0
 	d.seekPoints = nil
 	d.vendor = ""
-	d.comments = nil
+	d.comments = meta.Comments{}
 }
 
 // Info returns the stream's STREAMINFO-derived properties. It always describes the
@@ -311,17 +310,9 @@ func (d *Decoder) Vendor() string { return d.vendor }
 // duplicate names are preserved. Values are returned verbatim and are not validated as
 // UTF-8: a value stored by another tool as non-UTF-8 bytes is returned unchanged. The
 // go-flac encoder rejects non-UTF-8 values, so tags written by this package always
-// round-trip as valid UTF-8.
+// round-trip as valid UTF-8. Each call returns a fresh copy.
 func (d *Decoder) Tags() []flac.Tag {
-	if len(d.comments) == 0 {
-		return nil
-	}
-	tags := make([]flac.Tag, len(d.comments))
-	for i, c := range d.comments {
-		name, value, _ := strings.Cut(c, "=")
-		tags[i] = flac.Tag{Name: name, Value: value}
-	}
-	return tags
+	return d.comments.Tags()
 }
 
 // streamReadBlock is the size of the decoder's read buffer; each refill asks the
