@@ -165,8 +165,8 @@ func TestSeekPastMissingOrDamagedEnd(t *testing.T) {
 				}
 			}
 			dec := mustDecoder(t, bytes.NewReader(c.stream), SkipMD5Verification())
-			_, err := io.Copy(io.Discard, dec)
-			check("sequential decode", err)
+			_, err := io.ReadAll(dec)
+			check("sequential Read", err)
 
 			if err := dec.Reset(bytes.NewReader(c.stream), SkipMD5Verification()); err != nil {
 				t.Fatal(err)
