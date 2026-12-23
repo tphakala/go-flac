@@ -164,7 +164,6 @@ Intentional, do not flag:
 - The decoder returning `Tag.Value` bytes verbatim, which may not be valid UTF-8 for a stream another tool wrote; the encoder rejects non-UTF-8 values.
 - Vendored kernels in `internal/i32` that duplicate code in `tphakala/simd`; the duplication is deliberate so the codec owns its hot path.
 - Different LPC restore cutover orders per architecture; they are measured per-architecture.
-- Compression ratio matching libFLAC but throughput trailing it; the README states this.
 - Large `_test.go` files and many small test helpers across the `pcm` package.
 - Rejecting a stream that changes sample rate, channel count or bit depth mid-stream (IETF `uncommon/01` to `04`) with `ErrStreamInfoMismatch`; `flac -d` rejects the same frames. The seek search does not skip such frames, unlike `ErrSampleOutOfRange` frames.
 - Rejecting a crafted frame with `ErrSampleOutOfRange` that libFLAC accepts because its wasted-bits shift or 32-bit arithmetic wraps the bad sample back into range. The range check runs per subframe at its effective width so the verdict does not depend on the LPC restore route; no conforming encoder writes such a frame.

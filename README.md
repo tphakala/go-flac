@@ -243,20 +243,20 @@ against the committed baseline, and the speed next to `flac` and `ffmpeg`. Pass
 `.flac` recordings to run the speed comparison on your own audio.
 
 Results on the default input (deterministic 30-minute mono 48 kHz/16-bit mix,
-level 5, single-threaded); throughput is input MB/s, ratio is encoded size over
-input size:
+level 5, single-threaded), best of at least ten runs; throughput is input MB/s, ratio is
+encoded size over input size:
 
 | Encoder | amd64 (i7-1260P) | arm64 (Cortex-A76) | Compression ratio |
 | ------- | ---------------: | -----------------: | :---------------: |
-| go-flac |        147 MB/s  |          51 MB/s   |      0.8523       |
-| libFLAC |        229 MB/s  |          76 MB/s   |      0.8523       |
-| SoX     |        194 MB/s  |          n/a       |      0.8519       |
-| ffmpeg  |        128 MB/s  |          48 MB/s   |      0.8519       |
+| go-flac |        229 MB/s  |          85 MB/s   |      0.8523       |
+| libFLAC |        189 MB/s  |          74 MB/s   |      0.8523       |
+| SoX     |        167 MB/s  |          62 MB/s   |      0.8519       |
+| ffmpeg  |        135 MB/s  |          49 MB/s   |      0.8519       |
 
-go-flac matches libFLAC's compression ratio exactly and beats ffmpeg on both
-throughput and ratio on each architecture; libFLAC's reference encoder remains
-about 1.5x faster. Numbers vary with hardware and input, so re-run the script to
-reproduce them on your own machine.
+go-flac matches libFLAC's compression ratio and is faster than the flac 1.5.0 that
+Ubuntu and Debian package: by 21% and 15% here, and by 26% and 15% on stereo music.
+This is the code after v1.5.0, which reaches 157 and 51 MB/s. Numbers vary with
+hardware and input, so re-run the script to reproduce them on your own machine.
 
 ## Sponsor
 
