@@ -108,15 +108,15 @@ func streamWithBlock(btype, length int, body []byte) []byte {
 	return append(data, body...)
 }
 
-// TestBlockLengthClaimAllocatesNothing pins that the buffer of a block grows with the bytes
+// TestBlockLengthClaimIsNotAllocated pins that the buffer of a block grows with the bytes
 // that arrive, not with the length that the block header claims.
-func TestBlockLengthClaimAllocatesNothing(t *testing.T) {
+func TestBlockLengthClaimIsNotAllocated(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		btype int
 	}{{"SEEKTABLE", TypeSeekTable}, {"VORBIS_COMMENT", TypeVorbisComment}} {
 		t.Run(c.name, func(t *testing.T) {
-			data := streamWithBlock(c.btype, MaxMetadataBodyLen, make([]byte, 100))
+			data := streamWithBlock(c.btype, MaxMetadataBodyLen, make([]byte, 100<<10)) // the first buffer fills and grows
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
 			_, err := ReadMetadata(bitio.NewReader(bytes.NewReader(data)))
