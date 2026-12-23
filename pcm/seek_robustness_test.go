@@ -160,15 +160,9 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 		{"after bytes without a sync code, unknown length", 0, []byte{0x00, 0x01, 0x02}, 100, 0, flac.ErrUnsupported},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 32, TotalSamples: c.total}
-			var b bytes.Buffer
-			if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, rangeFrameSamples, rangeFrameSamples, 0, 1<<24-1)); err != nil {
-				t.Fatal(err)
-			}
-			b.Write(rangeTestFrame(0, rangeTestSamples(0)))
-			b.Write(c.junk)
-			b.Write(oversized)
-			dec := mustDecoder(t, bytes.NewReader(b.Bytes()))
+			stream := wideMonoStream(t, c.total, rangeFrameSamples, rangeFrameSamples,
+				rangeTestFrame(0, rangeTestSamples(0)), c.junk, oversized)
+			dec := mustDecoder(t, bytes.NewReader(stream))
 			landed, err := dec.SeekToSample(c.target)
 			if landed != c.want || !errors.Is(err, c.wantErr) {
 				t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, %v)", c.target, landed, err, c.want, c.wantErr)
@@ -182,11 +176,11 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 	}
 }
 
-// wideMonoStream builds a 32-bit mono stream from frames of rangeFrameSamples samples.
-// minBlock and maxBlock go into STREAMINFO as they are.
-func wideMonoStream(t *testing.T, minBlock, maxBlock int, frames ...[]byte) []byte {
+// wideMonoStream builds a 32-bit mono stream from the bytes of its frames. The total and
+// the block sizes go into STREAMINFO as they are.
+func wideMonoStream(t *testing.T, total uint64, minBlock, maxBlock int, frames ...[]byte) []byte {
 	t.Helper()
-	si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 32, TotalSamples: uint64(len(frames)) * rangeFrameSamples}
+	si := flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 32, TotalSamples: total}
 	var b bytes.Buffer
 	if err := meta.WriteStreamHeader(&b, meta.EncodeStreamInfo(si, minBlock, maxBlock, 0, 1<<24-1)); err != nil {
 		t.Fatal(err)
@@ -212,7 +206,7 @@ func TestSeekLearnsFromFrameLargerThanProbeWindow(t *testing.T) {
 		{"second frame, sample numbers", block, 2 * block, [][]byte{small(0), oversizedFrame(block), small(2 * block)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			dec := mustDecoder(t, bytes.NewReader(wideMonoStream(t, c.minBlock, c.maxBlock, c.frames...)))
+			dec := mustDecoder(t, bytes.NewReader(wideMonoStream(t, 3*block, c.minBlock, c.maxBlock, c.frames...)))
 			checkMonoSeek(t, dec, 2*block+3, 2*block+3, 32, 503)
 		})
 	}
@@ -222,7 +216,7 @@ func TestSeekLearnsFromFrameLargerThanProbeWindow(t *testing.T) {
 // the stream is enough: nothing is left that a probe could have missed. A seek learns from
 // it only when bytes inside the frame happen to form a small one, so this calls the method.
 func TestLearnNumberingFromOnlyFrame(t *testing.T) {
-	dec := mustDecoder(t, bytes.NewReader(wideMonoStream(t, 0, 0, oversizedFrame(0))))
+	dec := mustDecoder(t, bytes.NewReader(wideMonoStream(t, rangeFrameSamples, 0, 0, oversizedFrame(0))))
 	dec.scanBudget = maxScanCost
 	if err := dec.learnNumbering(); err != nil || dec.nominalBlock != rangeFrameSamples {
 		t.Fatalf("learnNumbering = %v with nominalBlock %d, want nil and %d", err, dec.nominalBlock, rangeFrameSamples)
@@ -247,11 +241,11 @@ func (f *failBlockAt) Read(p []byte) (int, error) {
 // fails the seek and leaves no guess behind for the retry.
 func TestSeekLearningSourceError(t *testing.T) {
 	const block = rangeFrameSamples
-	stream := wideMonoStream(t, block, 2*block,
+	stream := wideMonoStream(t, 3*block, block, 2*block,
 		rangeTestFrame(0, rangeTestSamples(0)),
 		oversizedFrame(block), // too large for a probe, so the bit reader reads it
 		rangeTestFrame(2*block, rangeTestSamples(500)))
-	second := len(truncateAtFrameBoundary(t, stream, 1))
+	second := frameOffsets(t, stream, 1)[1]
 	src := &failBlockAt{Reader: bytes.NewReader(stream), off: int64(second)}
 	dec := mustDecoder(t, src)
 	const target = 2*block + 3
