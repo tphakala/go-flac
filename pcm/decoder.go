@@ -672,7 +672,7 @@ func (d *Decoder) learnNumbering() error {
 	}
 	// A probe that gives up, at its largest window or on the budget, does not show that no
 	// other good frame is left.
-	gaveUp := d.scanBudget < 0 || d.probeOff+int64(len(d.probeBuf)) < d.streamEnd
+	gaveUp := d.scanBudget < 0 || max(first.end, d.probeOff+int64(len(d.probeBuf))) < d.streamEnd
 	switch {
 	case err == nil && d.probeFrame.Number >= num+uint64(step):
 		step = 1

@@ -218,6 +218,17 @@ func TestSeekLearnsFromFrameLargerThanProbeWindow(t *testing.T) {
 	}
 }
 
+// TestLearnNumberingFromOnlyFrame pins that a frame larger than the probe window that ends
+// the stream is enough: nothing is left that a probe could have missed. A seek learns from
+// it only when bytes inside the frame happen to form a small one, so this calls the method.
+func TestLearnNumberingFromOnlyFrame(t *testing.T) {
+	dec := mustDecoder(t, bytes.NewReader(wideMonoStream(t, 0, 0, oversizedFrame(0))))
+	dec.scanBudget = maxScanCost
+	if err := dec.learnNumbering(); err != nil || dec.nominalBlock != rangeFrameSamples {
+		t.Fatalf("learnNumbering = %v with nominalBlock %d, want nil and %d", err, dec.nominalBlock, rangeFrameSamples)
+	}
+}
+
 // failBlockAt is a source that fails the reads of the decoder's bit reader at one offset
 // until it is cleared. The larger reads of a seek probe pass.
 type failBlockAt struct {
