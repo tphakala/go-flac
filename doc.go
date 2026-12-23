@@ -1,7 +1,7 @@
 // Package flac provides a native Go FLAC encoder and decoder. It uses no CGO and
-// no external binaries; the hot paths are SIMD-accelerated behind a
-// pure-Go fallback (bit-identical output), so it builds and runs on every Go
-// target.
+// no external binaries. Up to 24 bits per sample the hot paths are SIMD-accelerated
+// behind a pure-Go fallback (bit-identical output), so it builds and runs on every
+// Go target.
 //
 // The high-level PCM streaming API lives in the pcm subpackage
 // (github.com/tphakala/go-flac/pcm). Use pcm.NewDecoder to decode a FLAC

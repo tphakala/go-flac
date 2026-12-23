@@ -5,10 +5,10 @@ import (
 	simdi32 "github.com/tphakala/simd/i32"
 )
 
-// deinterleaveSamples fills the channels of ch, all of the same length, from src, which must
-// hold exactly their samples as interleaved little-endian two's-complement PCM of bytesPS
-// bytes each. simd stops at the end of the shortest slice without a word. It is the exact
-// inverse of appendPacked, so re-packing the result reproduces src.
+// deinterleaveSamples fills the channels of ch, one or more of the same length, from src,
+// which must hold exactly their samples as interleaved little-endian two's-complement PCM of
+// bytesPS bytes each. simd stops at the end of the shortest slice without a word. It is the
+// exact inverse of appendPacked, so re-packing the result reproduces src.
 //
 // 16-bit PCM (CD audio, the 48 kHz capture path) is the overwhelmingly common
 // case and 24-bit PCM the usual high-resolution one, so simd unpacks mono and

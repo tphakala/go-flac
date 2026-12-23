@@ -6,7 +6,7 @@ Orientation for coding agents and automated reviewers working on this repository
 
 `github.com/tphakala/go-flac` (root package `flac`, streaming API in `pcm`) is a pure-Go FLAC encoder and decoder. It is the FLAC member of a family of audio libraries (go-wav, go-opus, go-aac, go-m4a) and deliberately presents the same API shape as its siblings. It aims to:
 
-1. **Build anywhere Go builds.** `CGO_ENABLED=0`, no external binaries, no libFLAC. The encoder and decoder hot paths use SIMD (AVX2 on amd64, NEON on arm64) behind a pure-Go fallback, so every Go target still builds and runs.
+1. **Build anywhere Go builds.** `CGO_ENABLED=0`, no external binaries, no libFLAC. Up to 24 bits per sample the encoder and decoder hot paths use SIMD (AVX2 on amd64, NEON on arm64) behind a pure-Go fallback, so every Go target still builds and runs.
 2. **Be lossless and bit-exact.** Every encode reproduces the input bit for bit at 4 to 32 bits per sample, and the decoder matches the reference libFLAC byte for byte. SIMD and scalar paths produce identical output.
 3. **Survive hostile input.** The decoder and metadata reader parse untrusted bytes. They must never panic, and allocations driven by a stream's own claims must stay bounded. Consumers are long-running services (BirdNET-Go is the main one, shipping on 32-bit ARM and 386 as well).
 4. **Stay fast and allocation-light.** Per-frame decode is allocation-free; steady-state encode allocates close to nothing per block. Decoders and encoders are poolable through `Reset`.
