@@ -51,7 +51,7 @@
 // the accumulator held them all: 4 symbols up to k = 10, which leaves 12 of the 56 bits to
 // their quotients, and 3 up to k = 15, which leaves 8. In recordings of music and of birds
 // at most 0.7% of the groups did not fit. Such a group is decoded again one symbol at a
-// time, and so are the symbols of a larger k and those after the last whole group.
+// time, and so are the symbols of a larger k and the last few of dst, too few for a group.
 //
 // In a group the accumulator is rotated, not shifted: the bits of a symbol come out at the
 // bottom, where a mask leaves its remainder. The zeros counted past the last valid bit

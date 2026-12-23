@@ -73,20 +73,21 @@ func readRiceBuffered[T ~int32 | ~int64](r *Reader, dst []T, k uint) (n int, hig
 }
 
 // readRiceGo decodes symbols of Rice parameter k (0..30) from buf into dst. It stops when
-// dst is full, when it needs more bits and fewer than 8 bytes of buf are left, or at a
-// symbol longer than a topped-up accumulator, but never inside a symbol. It returns the
-// number of symbols, the bytes of buf it loaded, and the accumulator in front of the next
-// symbol.
+// dst is full, when fewer than 8 bytes of buf are left to load, or at a symbol longer than a
+// topped-up accumulator, but never inside a symbol. It returns the number of symbols, the
+// bytes of buf it loaded, and the accumulator in front of the next symbol. That can still
+// hold whole symbols when the bytes ran out.
 //
 // acc holds nbits (0..63) valid bits, left-aligned, with zeros below them. accOut can hold
 // a preview of the next byte below nbitsOut, which the caller has to mask off. high>>32 is
 // nonzero exactly when a folded value was 2^32 or more; dst gets such a value truncated
 // when T is 32 bits wide.
 //
-// readRice32, one per architecture, is the same for []int32 with a kernel where there is
-// one. A kernel loads only from buf and stores only to dst, and either may be empty. It
-// leaves the elements of dst from n on alone, because ReadRice hands dst to its caller after
-// an error too.
+// readRice32, one per architecture, has the same contract for []int32, with a kernel where
+// there is one. It reads the same values, but when the bytes run out it can stop at another
+// symbol, earlier or later, because it tops up at other places. A kernel loads only from buf
+// and stores only to dst, and either may be empty. It leaves the elements of dst from n on
+// alone, because ReadRice hands dst to its caller after an error too.
 //
 // The accumulator is refilled with 8 bytes at once, but only the whole bytes that fit
 // are counted in nbits. The bits below nbits are then a preview of the next byte.
