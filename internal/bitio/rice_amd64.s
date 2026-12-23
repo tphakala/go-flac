@@ -31,7 +31,7 @@ TEXT ·writeRice32AVX2(SB), NOSPLIT, $0-104
 	LEAQ -32(SI)(R8*4), R8
 	MOVQ buf_base+24(FP), DI
 	MOVQ buf_len+32(FP), R9
-	LEAQ -32(DI)(R9*1), R9           // riceWriteRoom
+	LEAQ -32(DI)(R9*1), R9           // four stores of 8 bytes, each at most 7 after the last
 	MOVQ k+48(FP), CX
 	MOVQ pend+56(FP), AX
 	MOVQ npend+64(FP), DX

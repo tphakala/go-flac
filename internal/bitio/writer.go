@@ -115,26 +115,22 @@ func WriteRice[T ~int32 | ~int64](w *Writer, res []T, k uint) {
 	writeRiceGo(w, res, k)
 }
 
-const (
-	// riceWriteRoom is what writeRice32 needs for a block: four stores of 8 bytes, each at
-	// most 7 bytes after the one before. The assembly repeats the number.
-	riceWriteRoom = 32
-
-	// maxRiceKernelParam is the largest parameter WriteRice uses writeRice32 for. Two codes
-	// take at least 2k+2 bits, so at 26 most blocks have a pair of more than 56 bits.
-	// Stopping there made the kernel slower than the portable loop on a Core i5-7260U, a
-	// Cortex-A76 and a Cortex-A53. At 25 it was faster on all three.
-	maxRiceKernelParam = 25
-)
+// maxRiceKernelParam is the largest parameter WriteRice uses writeRice32 for. Two codes take
+// at least 2k+2 bits, so at 26 most blocks have a pair of more than 56 bits. Stopping there
+// made the kernel slower than the portable loop on a Core i5-7260U, a Cortex-A76 and a
+// Cortex-A53. At 25 it was faster on all three.
+const maxRiceKernelParam = 25
 
 // writeRiceBlocks is WriteRice for a CPU with a kernel: writeRice32 takes the blocks of 8
-// residuals, and writeRiceGo a block the kernel stops at and the last few residuals.
+// residuals, and writeRiceGo a block the kernel stops at and the last few residuals. When the
+// kernel stops for want of room, writeRiceGo writes that block too, and grows the buffer only
+// when the codes do not fit.
 //
 // writeRice32, one per architecture, writes the codes of Rice parameter k
 // (0..maxRiceKernelParam) for whole blocks to buf. pend holds the npend (0..7) bits in
 // front of them, right-aligned; bits above those are ignored. pendOut and npendOut are the
 // same for the bits after the last whole byte. It stops with fewer than 8 residuals left,
-// with less than riceWriteRoom bytes of buf left, or in front of a block in which two
+// with less than 32 bytes of buf left, or in front of a block in which two
 // neighbouring codes (residuals 2i and 2i+1) take more than 56 bits together. It returns
 // the residuals taken and the whole bytes written. Bytes of buf from pos on can hold
 // anything; nothing outside buf is written.
@@ -148,9 +144,6 @@ func writeRiceBlocks(w *Writer, res []int32, k uint) {
 	for len(res) >= 8 {
 		w.flushFull() // the kernel takes fewer than 8 pending bits
 		used := len(w.buf)
-		if cap(w.buf)-used < riceWriteRoom {
-			w.Grow(riceWriteRoom)
-		}
 		n, pos, pend, npend := writeRice32(res, w.buf[used:cap(w.buf)], k, w.acc>>((64-w.nbit)&63), w.nbit)
 		w.buf = w.buf[:used+pos]
 		w.acc, w.nbit = pend<<1<<((63-npend)&63), npend // two shifts, because npend can be 0

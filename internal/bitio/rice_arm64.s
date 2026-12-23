@@ -209,7 +209,7 @@ TEXT ·writeRice32NEON(SB), NOSPLIT, $0-104
 	MOVD buf_base+24(FP), R2
 	MOVD buf_len+32(FP), R3
 	ADD  R2, R3, R3
-	SUB  $32, R3, R3                 // riceWriteRoom
+	SUB  $32, R3, R3                 // four stores of 8 bytes, each at most 7 after the last
 	MOVD k+48(FP), R4
 	MOVD pend+56(FP), R6
 	MOVD npend+64(FP), R7

@@ -264,6 +264,24 @@ func checkWriteRiceKernel(t *testing.T, res []int32, k, fill uint, room int) {
 	}
 }
 
+// TestWriteRiceKeepsReservedCapacity checks that WriteRice does not reallocate a buffer that
+// has room for its codes to the last byte, which is what a caller of Grow relies on.
+func TestWriteRiceKeepsReservedCapacity(t *testing.T) {
+	const k = 5
+	res := benchResiduals(1000, k)
+	ref := NewWriter()
+	WriteRice(ref, res, k)
+	ref.AlignByte()
+	size := len(ref.Bytes())
+
+	w := &Writer{buf: make([]byte, 0, size)}
+	WriteRice(w, res, k)
+	w.AlignByte()
+	if got := cap(w.buf); got != size {
+		t.Errorf("capacity went from %d to %d bytes", size, got)
+	}
+}
+
 // TestWriteRice32StopsAtLongCodes checks where the kernel stops against the rule stated at
 // writeRiceBlocks, for quotients up to the largest there is. WriteRice cannot show those: at
 // a small parameter one such code takes half a gigabyte.
