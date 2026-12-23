@@ -93,6 +93,7 @@ func TestFindNextFrameCutStart(t *testing.T) {
 		{"good frame after it, at the end", both, true, FrameFound, len(cut), true},
 		{"good frame after it, not at the end", both, false, FrameTruncated, 0, false},
 		{"nothing after it", cut, true, FrameTruncated, len(cut) - 1, true},
+		{"cut before the header CRC-8", cut[:5], true, FrameTruncated, 4, true},
 		{"cut after the sync code", cut[:2], true, FrameTruncated, 1, true},
 		{"cut inside the sync code", cut[:1], true, FrameNotFound, 0, false},
 	} {

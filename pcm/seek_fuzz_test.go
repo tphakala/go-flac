@@ -88,7 +88,7 @@ func FuzzSeek(f *testing.F) {
 	f.Add(old, int64(9000))
 	// A damaged middle frame that seems to run past the end of the source.
 	cutLooking := bytes.Clone(base)
-	cutLooking[frameOffsets(f, base, 1)[1]+7] ^= 0x10
+	cutLooking[frameOffsets(f, base, 1)[1]+16] ^= 0x80
 	f.Add(cutLooking, int64(total)-1)
 	f.Fuzz(func(t *testing.T, data []byte, target int64) {
 		dec, err := NewDecoder(bytes.NewReader(data))

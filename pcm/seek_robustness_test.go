@@ -169,9 +169,6 @@ func TestSeekFrameLargerThanProbeWindow(t *testing.T) {
 			b.Write(c.junk)
 			b.Write(oversized)
 			dec := mustDecoder(t, bytes.NewReader(b.Bytes()))
-			// A point past every target at the first frame leaves only the forward scan;
-			// halving 16 MiB of zeros would be most of the test's work.
-			dec.seekPoints = []meta.SeekPoint{{SampleNumber: 1 << 35, ByteOffset: 0}}
 			landed, err := dec.SeekToSample(c.target)
 			if landed != c.want || !errors.Is(err, c.wantErr) {
 				t.Fatalf("SeekToSample(%d) = (%d, %v), want (%d, %v)", c.target, landed, err, c.want, c.wantErr)
@@ -209,7 +206,6 @@ func TestSeekLearnsFromFrameLargerThanProbeWindow(t *testing.T) {
 				b.Write(f)
 			}
 			dec := mustDecoder(t, bytes.NewReader(b.Bytes()))
-			dec.seekPoints = []meta.SeekPoint{{SampleNumber: 1 << 35, ByteOffset: 0}} // scan forward only, as above
 			checkMonoSeek(t, dec, 2*block+3, 2*block+3, 32, 503)
 		})
 	}
@@ -376,6 +372,20 @@ func checkMonoSeek(t *testing.T, dec *Decoder, target, want int64, bps int, samp
 	}
 }
 
+// checkSeekFails checks that a seek fails with all the errors in want, and that it fails
+// in the same way when it is repeated: a failed seek must leave nothing for the next one.
+func checkSeekFails(t *testing.T, dec *Decoder, target int64, want ...error) {
+	t.Helper()
+	for try := range 2 {
+		landed, err := dec.SeekToSample(target)
+		for _, w := range want {
+			if !errors.Is(err, w) {
+				t.Errorf("SeekToSample(%d), try %d = (%d, %v), want %v", target, try+1, landed, err, w)
+			}
+		}
+	}
+}
+
 // TestSeekLearnsFrameNumbering pins that a seek finds out from the frames whether their
 // numbers count frames or samples when STREAMINFO does not say, or says something the
 // frames contradict. Every seek runs on a new decoder, because the result must not
@@ -386,27 +396,25 @@ func TestSeekLearnsFrameNumbering(t *testing.T) {
 		minBlock, maxBlock int
 		blocks             []int
 		number             func(i, first int) uint64
-		damaged            []int   // frames with a wrong CRC-16
-		cut                int     // bytes missing at the end of the stream
-		wantErr            []error // all of them, of every seek
+		damaged            []int // frames with a wrong CRC-16
+		wantErr            error // of every seek
 	}{
-		{"sample numbers", 100, 4608, oldFormatBlocks, bySample, nil, 0, nil},
-		{"sample numbers, frame 1 damaged", 100, 4608, oldFormatBlocks, bySample, []int{1}, 0, nil},
-		{"sample numbers, frames 0 to 2 damaged", 100, 4608, oldFormatBlocks, bySample, []int{0, 1, 2}, 0, nil},
-		{"one good frame is not enough to tell", 100, 4608, oldFormatBlocks, bySample, []int{0, 1, 2, 3, 5, 6, 7}, 0, []error{flac.ErrCRCMismatch}},
-		{"one good frame, then a cut one", 100, 4608, []int{4608, 2304}, func(i, _ int) uint64 { return uint64(i) + 7 }, nil, 3, []error{flac.ErrTruncatedStream, io.ErrUnexpectedEOF}},
-		{"sample numbers, first block of 1", 1, 4608, []int{1, 4608, 100, 7}, bySample, nil, 0, nil},
-		{"frame numbers, short last block as the minimum", 100, 4096, []int{4096, 4096, 4096, 4096, 100}, byIndex, nil, 0, nil},
-		{"frame numbers, frames 0 and 1 damaged", 100, 4096, []int{4096, 4096, 4096, 4096, 100}, byIndex, []int{0, 1}, 0, nil},
-		{"frame numbers, claimed maximum too small", 4096, 4096, []int{16384, 16384, 16384, 3000}, byIndex, nil, 0, nil},
-		{"single frame", 16, 4608, []int{3000}, byIndex, nil, 0, nil},
+		{"sample numbers", 100, 4608, oldFormatBlocks, bySample, nil, nil},
+		{"sample numbers, frame 1 damaged", 100, 4608, oldFormatBlocks, bySample, []int{1}, nil},
+		{"sample numbers, frames 0 to 2 damaged", 100, 4608, oldFormatBlocks, bySample, []int{0, 1, 2}, nil},
+		{"one good frame is not enough to tell", 100, 4608, oldFormatBlocks, bySample, []int{0, 1, 2, 3, 5, 6, 7}, flac.ErrCRCMismatch},
+		{"sample numbers, first block of 1", 1, 4608, []int{1, 4608, 100, 7}, bySample, nil, nil},
+		{"frame numbers, short last block as the minimum", 100, 4096, []int{4096, 4096, 4096, 4096, 100}, byIndex, nil, nil},
+		{"frame numbers, frame 1 damaged", 100, 4096, []int{4096, 4096, 4096, 4096, 100}, byIndex, []int{1}, nil},
+		{"frame numbers, frames 0 and 1 damaged", 100, 4096, []int{4096, 4096, 4096, 4096, 100}, byIndex, []int{0, 1}, nil},
+		{"frame numbers, claimed maximum too small", 4096, 4096, []int{16384, 16384, 16384, 3000}, byIndex, nil, nil},
+		{"single frame", 16, 4608, []int{3000}, byIndex, nil, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			stream, offs, samples := numberedStream(t, c.minBlock, c.maxBlock, c.blocks, c.number)
 			for _, i := range c.damaged {
 				damageFrames(stream, offs, i, i+1)
 			}
-			stream = stream[:len(stream)-c.cut]
 			first := 0
 			for i, n := range c.blocks {
 				landing := first // a target in a damaged frame lands on the next good one
@@ -416,12 +424,7 @@ func TestSeekLearnsFrameNumbering(t *testing.T) {
 				for _, target := range []int{first, first + n/2, first + n - 1} {
 					dec := mustDecoder(t, bytes.NewReader(stream))
 					if c.wantErr != nil {
-						landed, err := dec.SeekToSample(int64(target))
-						for _, want := range c.wantErr {
-							if !errors.Is(err, want) {
-								t.Errorf("SeekToSample(%d) = (%d, %v), want %v", target, landed, err, want)
-							}
-						}
+						checkSeekFails(t, dec, int64(target), c.wantErr)
 						continue
 					}
 					want := max(target, landing)
@@ -431,6 +434,34 @@ func TestSeekLearnsFrameNumbering(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSeekUnknownNumberingReportsCause pins that a seek that has only one good frame to
+// learn the numbering from reports what follows that frame.
+func TestSeekUnknownNumberingReportsCause(t *testing.T) {
+	fromSeven := func(i, _ int) uint64 { return uint64(i) + 7 }
+	stream, _, _ := numberedStream(t, 100, 4608, []int{4608, 2304}, fromSeven)
+	dec := mustDecoder(t, bytes.NewReader(stream[:len(stream)-3]))
+	checkSeekFails(t, dec, 5000, flac.ErrTruncatedStream, io.ErrUnexpectedEOF)
+}
+
+// TestSeekVariableBlockSizeFrames pins that a seek takes the numbers of frames of the
+// variable-blocksize kind for sample numbers without learning them from other frames: one
+// good frame is enough.
+func TestSeekVariableBlockSizeFrames(t *testing.T) {
+	stream, offs, samples := numberedStream(t, 100, 4608, oldFormatBlocks, bySample)
+	f := stream[offs[4]:offs[5]]
+	n := 5 // the length of the header, which ends before the CRC-8 that matches it
+	for crc.Checksum8(f[:n]) != f[n] {
+		n++
+	}
+	f[1] |= 1 // blocking strategy bit
+	f[n] = crc.Checksum8(f[:n])
+	binary.BigEndian.PutUint16(f[len(f)-2:], crc.Checksum16(f[:len(f)-2]))
+	damageFrames(stream, offs, 0, 4)
+	damageFrames(stream, offs, 5, len(oldFormatBlocks))
+	const target = 10400 // in frame 4
+	checkMonoSeek(t, mustDecoder(t, bytes.NewReader(stream)), target, target, 16, samples[target])
 }
 
 // TestResetForgetsFrameNumbering pins that what a seek learned from one stream is not
@@ -541,14 +572,14 @@ func TestSeekPastLongDamagedRun(t *testing.T) {
 func TestSeekScanLimit(t *testing.T) {
 	const block = rangeFrameSamples
 
-	t.Run("300 damaged frames", func(t *testing.T) {
-		stream := smallFrameStream(t, 400, 16, 1)
-		damageFrames(stream, frameOffsets(t, stream, 400), 50, 350)
+	t.Run("600 damaged frames", func(t *testing.T) {
+		stream := smallFrameStream(t, 700, 16, 1)
+		damageFrames(stream, frameOffsets(t, stream, 700), 50, 650)
 		dec := mustDecoder(t, bytes.NewReader(stream))
 		for range 2 { // each seek has its own limit
 			landed, err := dec.SeekToSample(50 * block)
-			if err != nil || landed != 350*block {
-				t.Fatalf("SeekToSample = (%d, %v), want (%d, nil)", landed, err, 350*block)
+			if err != nil || landed != 650*block {
+				t.Fatalf("SeekToSample = (%d, %v), want (%d, nil)", landed, err, 650*block)
 			}
 		}
 	})
