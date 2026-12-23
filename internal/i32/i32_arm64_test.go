@@ -170,9 +170,10 @@ func TestCumsumNEON_NoOverwrite(t *testing.T) {
 	}
 }
 
-// TestNEONKernels_AllocFree asserts each NEON kernel runs allocation-free, the
+// TestNEONKernels_AllocFree asserts the NEON kernels run allocation-free, the
 // repo's zero-allocation contract enforced directly at the kernel boundary
-// (the public-API alloc tests cover the dispatch, these cover the kernels).
+// (the public-API alloc tests cover the dispatch, these cover the kernels, except
+// for the LPC ones, which TestLPC_AllocFree covers with their dispatchers).
 func TestNEONKernels_AllocFree(t *testing.T) {
 	if !cpu.ARM64.NEON {
 		t.Skip("NEON not available")
@@ -201,7 +202,6 @@ func TestNEONKernels_AllocFree(t *testing.T) {
 		{"minMaxNEON", func() { _, _ = minMaxNEON(a) }},
 		{"fixedAbsSums32NEON", func() { fixedAbsSums32NEON(a[:n-4], &fasSums) }}, // takes 4+8m samples
 		{"riceSums8NEON", func() { riceSums8NEON(&riceSums, a, 0) }},
-		{"lpcResidualEncodeI32", func() { lpcResidualEncodeI32(dst, a, lpcAllocCoeffs, 12) }},
 	}
 	for _, c := range checks {
 		if got := testing.AllocsPerRun(100, c.fn); got != 0 {

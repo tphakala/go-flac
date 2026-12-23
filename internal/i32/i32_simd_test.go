@@ -74,12 +74,13 @@ func TestLPCResidualEncodeDispatch_Gate(t *testing.T) {
 	t.Cleanup(func() { *encodeGate = saved })
 	samples := make([]int32, 100)
 	fillLPCSamples(samples)
+	coeffs := benchLPCCoeffs(8)
 	inGo := slices.Clone(samples)
-	lpcResidualEncodeGo(inGo, inGo, lpcAllocCoeffs, 12)
+	lpcResidualEncodeGo(inGo, inGo, coeffs, 12)
 	for _, gate := range []bool{true, false} {
 		*encodeGate = gate
 		got := slices.Clone(samples)
-		lpcResidualEncodeI32(got, got, lpcAllocCoeffs, 12)
+		lpcResidualEncodeI32(got, got, coeffs, 12)
 		if ranGo := slices.Equal(got, inGo); ranGo == gate {
 			t.Errorf("gate=%v: dispatcher ran Go = %v", gate, ranGo)
 		}

@@ -112,10 +112,6 @@ func lpcCoeffSets() [][]int32 {
 
 var lpcShifts = []uint{0, 1, 9, 14, 15}
 
-// lpcAllocCoeffs is an order-8 coefficient vector for the kernel allocation-free
-// assertions (the per-architecture *_test.go files reference it).
-var lpcAllocCoeffs = []int32{6000, -4000, 3000, -2000, 1500, -1000, 700, -300}
-
 // fillLPCSamples fills src with values that exercise the sign bit and the int32
 // extremes. Round-trip holds for any int32 input because encode and decode use
 // identical arithmetic, so extreme inputs are fair game and stress wraparound.

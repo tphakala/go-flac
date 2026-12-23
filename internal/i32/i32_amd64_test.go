@@ -192,9 +192,10 @@ func TestDiff1AVX2_NoOverwrite(t *testing.T) {
 	}
 }
 
-// TestAVX2Kernels_AllocFree asserts each AVX2 kernel runs allocation-free, the
+// TestAVX2Kernels_AllocFree asserts the AVX2 kernels run allocation-free, the
 // repo's zero-allocation contract enforced directly at the kernel boundary
-// (the public-API alloc tests cover the dispatch, these cover the kernels).
+// (the public-API alloc tests cover the dispatch, these cover the kernels, except
+// for the LPC ones, which TestLPC_AllocFree covers with their dispatchers).
 func TestAVX2Kernels_AllocFree(t *testing.T) {
 	if !cpu.X86.AVX2 {
 		t.Skip("AVX2 not available")
@@ -223,7 +224,6 @@ func TestAVX2Kernels_AllocFree(t *testing.T) {
 		{"minMaxAVX2", func() { _, _ = minMaxAVX2(a) }},
 		{"fixedAbsSums32AVX2", func() { fixedAbsSums32AVX2(a[:n-4], &fasSums) }}, // takes 4+8m samples
 		{"riceSums8AVX2", func() { riceSums8AVX2(&riceSums, a, 0) }},
-		{"lpcResidualEncodeI32", func() { lpcResidualEncodeI32(dst, a, lpcAllocCoeffs, 12) }},
 	}
 	for _, c := range checks {
 		if got := testing.AllocsPerRun(100, c.fn); got != 0 {
