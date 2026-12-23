@@ -1,39 +1,39 @@
 package lpc
 
-import "testing"
+import (
+	"math"
+	"math/rand"
+	"testing"
+)
 
-// AnalyzeLPC must accept []int64 and produce a usable plan for wide input, and produce
-// identical results for int32 vs int64 of the same values.
+// TestAnalyzeLPCGenericParity pins that AnalyzeLPC gives the same plan for []int32, which
+// it windows with a simd kernel, as for []int64 of the same values, which it windows in a
+// scalar loop. The block lengths cover every tail of the kernel, and each short block comes
+// after a longer one in the same Scratch, so a sample the kernel skips keeps an old value.
 func TestAnalyzeLPCGenericParity(t *testing.T) {
-	n := 256
-	win := make([]float64, n)
-	for i := range win {
-		win[i] = 1.0 // rectangular window keeps the comparison exact
-	}
-	s32 := make([]int32, n)
-	s64 := make([]int64, n)
-	for i := range n {
-		// uint32 arithmetic avoids overflowing a 32-bit int (the multiplier exceeds
-		// 2^31), so the test compiles and runs on 32-bit targets too.
-		v := int32((uint32(i)*2654435761)>>20) & 0x3FFFFF // ~22-bit, fits both
-		s32[i] = v
-		s64[i] = int64(v)
-	}
-	sc := NewScratch(n, 8)
-	var qb32, qb64 [32]int32
-	o32, sh32, qn32, ok32 := AnalyzeLPC(s32, win, 8, 15, 22, sc, qb32[:])
-	o64, sh64, qn64, ok64 := AnalyzeLPC(s64, win, 8, 15, 22, sc, qb64[:])
-	qc32 := qb32[:qn32]
-	qc64 := qb64[:qn64]
-	if ok32 != ok64 || o32 != o64 || sh32 != sh64 {
-		t.Fatalf("parity: int32 (%v,%d,%d) vs int64 (%v,%d,%d)", ok32, o32, sh32, ok64, o64, sh64)
-	}
-	if len(qc32) != len(qc64) {
-		t.Fatalf("coeff len %d vs %d", len(qc32), len(qc64))
-	}
-	for i := range qc32 {
-		if qc32[i] != qc64[i] {
-			t.Fatalf("coeff[%d] %d vs %d", i, qc32[i], qc64[i])
+	const maxBlock, maxOrder = 1024, 12
+	rng := rand.New(rand.NewSource(1))
+	sc := NewScratch(maxBlock, maxOrder)
+	for _, full := range []bool{false, true} { // a random walk, or samples at either end of the range
+		for _, n := range []int{1, 2, 3, 5, 7, 8, 9, 15, 16, 17, 100, 101, 102, 103, 104, 105, 106, 107, 1000} {
+			for _, length := range []int{maxBlock, n} {
+				s32, s64, v := make([]int32, length), make([]int64, length), int32(0)
+				for i := range s32 {
+					v += int32(rng.Intn(2001) - 1000)
+					if full {
+						v = [2]int32{math.MinInt32, math.MaxInt32}[rng.Intn(2)]
+					}
+					s32[i], s64[i] = v, int64(v)
+				}
+				win := TukeyWindow(length, 0.5)
+				var q32, q64 [32]int32
+				o32, sh32, n32, ok32 := AnalyzeLPC(s32, win, maxOrder, 15, 32, sc, q32[:])
+				o64, sh64, n64, ok64 := AnalyzeLPC(s64, win, maxOrder, 15, 32, sc, q64[:])
+				if o32 != o64 || sh32 != sh64 || n32 != n64 || ok32 != ok64 || q32 != q64 {
+					t.Errorf("full scale %v, %d samples: int32 gives order %d, shift %d, %v (%v), int64 order %d, shift %d, %v (%v)",
+						full, length, o32, sh32, q32[:n32], ok32, o64, sh64, q64[:n64], ok64)
+				}
+			}
 		}
 	}
 }

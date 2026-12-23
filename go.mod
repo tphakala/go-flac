@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
-	github.com/tphakala/simd v1.19.1
+	github.com/tphakala/simd v1.22.0
 )
 
 require (

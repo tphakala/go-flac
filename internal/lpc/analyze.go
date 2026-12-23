@@ -1,6 +1,17 @@
 // Package lpc, analysis side: windowing, autocorrelation, Levinson-Durbin,
 // coefficient quantization, and order estimation for the encoder. All of this
 // is float64; the integer encode/decode contract lives in lpc.go and encode.go.
+//
+// Every product that is added to something is written float64(a * b). Without the
+// conversion the compiler may fuse the two operations and round once instead of
+// twice, which it does on arm64 but by default not on amd64. For an ill-conditioned
+// signal, such as a low tone at a high sample rate, that last bit is enough to change
+// the quantized coefficients, and the two would write different frames.
+//
+// The math package is out of reach of that. math.Cos in the window can still differ in
+// the last bit between platforms, and on amd64 between GOAMD64 levels; math.Log2 in the
+// order estimate can differ between platforms. So some blocks of such a signal encode
+// differently, and decode to the same audio.
 package lpc
 
 import (
@@ -99,7 +110,7 @@ func autocorrelateInto(autoc, x []float64, maxLag int) {
 	for lag := 0; lag <= maxLag; lag++ {
 		var sum float64
 		for i := lag; i < n; i++ {
-			sum += x[i] * x[i-lag]
+			sum += float64(x[i] * x[i-lag])
 		}
 		autoc[lag] = sum
 	}
@@ -134,20 +145,20 @@ func levinsonInto(lpcFlat, errByOrder, lpcWork, autoc []float64, maxOrder, strid
 		// Reflection coefficient.
 		r := -autoc[i+1]
 		for j := range i {
-			r -= lpc[j] * autoc[i-j]
+			r -= float64(lpc[j] * autoc[i-j])
 		}
 		r /= err
 
 		lpc[i] = r
 		for j := range i / 2 {
 			tmp := lpc[j]
-			lpc[j] += r * lpc[i-1-j]
-			lpc[i-1-j] += r * tmp
+			lpc[j] += float64(r * lpc[i-1-j])
+			lpc[i-1-j] += float64(r * tmp)
 		}
 		if i%2 == 1 {
-			lpc[i/2] += lpc[i/2] * r
+			lpc[i/2] += float64(lpc[i/2] * r)
 		}
-		err *= 1 - r*r
+		err *= 1 - float64(r*r)
 
 		order := i + 1
 		row := lpcFlat[order*stride : order*stride+order]
@@ -214,7 +225,7 @@ func quantizeCoefficientsInto(qOut []int32, lpc []float64, precision int) (qn, s
 	q := qOut[:len(lpc)]
 	var errAcc float64
 	for i, c := range lpc {
-		errAcc += c * scale
+		errAcc += float64(c * scale)
 		// Carry only the unclamped rounding error into the next coefficient.
 		// Subtracting a clamped q would feed the (potentially large) clamping
 		// error forward, causing integrator windup that distorts later
@@ -293,14 +304,15 @@ func AnalyzeLPC[T Sample](samples []T, window []float64, maxOrder, precision, ef
 	}
 
 	windowed := sc.windowed[:n]
-	for i := range windowed {
-		windowed[i] = float64(samples[i]) * window[i]
+	if s, ok := any(samples).([]int32); ok {
+		f64.Int32ToFloat64Mul(windowed, s, window)
+	} else {
+		for i := range windowed {
+			windowed[i] = float64(samples[i]) * window[i]
+		}
 	}
 
 	autoc := sc.autoc[:mo+1]
-	// SIMD-accelerated autocorrelation. The kernel vectorizes across lags and is
-	// byte-identical to autocorrelateInto (the scalar reference) on every build,
-	// so the quantized LPC coefficients and the encoded stream are unchanged.
 	f64.Autocorrelate(autoc, windowed, mo)
 	if autoc[0] == 0 {
 		return 0, 0, 0, false
@@ -341,7 +353,7 @@ func estimateBestOrder(errByOrder []float64, maxComputed, blockLen, perOrderHead
 		if bps < 0 {
 			bps = 0
 		}
-		total := bps*float64(blockLen-o) + float64(o*perOrderHeaderBits)
+		total := float64(bps*float64(blockLen-o)) + float64(o*perOrderHeaderBits)
 		if total < bestBits {
 			bestBits, bestOrder = total, o
 		}
