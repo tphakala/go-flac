@@ -334,26 +334,3 @@ func FuzzI32MinMax(f *testing.F) {
 		}
 	})
 }
-
-func FuzzI32Interleave(f *testing.F) {
-	addLenSeeds(f)
-	f.Fuzz(func(t *testing.T, raw []byte) {
-		v := i32sFromBits(raw)
-		h := len(v) / 2
-		a, b := v[:h], v[h:2*h]
-		dst := make([]int32, 2*h)
-		dstRef := make([]int32, 2*h)
-		Interleave2(dst, a, b)
-		interleave2Go(dstRef, a, b)
-		equalI32(t, "Interleave2", dst, dstRef)
-
-		da := make([]int32, h)
-		db := make([]int32, h)
-		daRef := make([]int32, h)
-		dbRef := make([]int32, h)
-		Deinterleave2(da, db, dst)
-		deinterleave2Go(daRef, dbRef, dstRef)
-		equalI32(t, "Deinterleave2.a", da, daRef)
-		equalI32(t, "Deinterleave2.b", db, dbRef)
-	})
-}

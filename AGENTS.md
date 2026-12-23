@@ -20,7 +20,7 @@ Packages:
 | `internal/bitio` | MSB-first bit reader and writer in FLAC bit order |
 | `internal/crc` | CRC-8 (frame header), CRC-16 (frame) |
 | `internal/frame` | Frame and subframe coding (constant, verbatim, fixed, LPC), stereo decorrelation, frame-sync resync |
-| `internal/i32` | int32 SIMD kernels (Rice cost, fixed predictors, LPC, decorrelation, interleave), vendored from `tphakala/simd` so the codec owns its hot path; the LPC restore, Rice and absolute-sum kernels were written here. 16- and 24-bit stereo output is packed by simd's own kernels |
+| `internal/i32` | int32 SIMD kernels (Rice cost, fixed predictors, LPC, decorrelation), vendored from `tphakala/simd` so the codec owns its hot path; the LPC restore, Rice and absolute-sum kernels were written here. 16- and 24-bit stereo output is packed by simd's own kernels |
 | `internal/lpc` | Linear prediction: windowing, autocorrelation, Levinson-Durbin, quantization |
 | `internal/rice` | Partitioned Rice residual coding and the parameter search |
 | `internal/meta` | Metadata blocks: STREAMINFO, VORBIS_COMMENT, SEEKTABLE, PICTURE, CUESHEET, PADDING, APPLICATION |
@@ -38,7 +38,7 @@ go-flac is past v1.0.0 and follows semantic versioning. Do not change or remove 
 
 A change that violates one of these is wrong even if tests pass.
 
-1. **No cgo, ever.** Everything builds with `CGO_ENABLED=0`. The only module dependencies are `github.com/tphakala/simd` (CPU feature detection, LPC windowing and autocorrelation, 16- and 24-bit stereo output packing, CRC-16) and its transitive `golang.org/x/sys`. `go-ruleguard/dsl` is lint-only, behind a build tag. `golang.org/x/arch` is an indirect requirement of `simd/asmcheck`, which only a test in `internal/i32` imports; never import `asmcheck` from a non-test file. Do not add a dependency to the shipped code.
+1. **No cgo, ever.** Everything builds with `CGO_ENABLED=0`. The only module dependencies are `github.com/tphakala/simd` (CPU feature detection, LPC windowing and autocorrelation, 16- and 24-bit stereo output packing, narrowing under `WithConvertTo`, CRC-16) and its transitive `golang.org/x/sys`. `go-ruleguard/dsl` is lint-only, behind a build tag. `golang.org/x/arch` is an indirect requirement of `simd/asmcheck`, which only `asm_check_test.go` at the module root imports; never import `asmcheck` from a non-test file. Do not add a dependency to the shipped code.
 2. **SIMD is an optimisation, never a behaviour.** Every kernel in `internal/i32` has a pure-Go fallback and the two are bit-identical. A new or changed kernel needs a parity test against the scalar path, and a fuzz target where the input space is large. Output must not depend on which CPU the code ran on. The LPC analysis is float64: write a product that is added to something as `float64(a*b)` there (a lint rule checks it). The package comment in `internal/lpc/analyze.go` says why, and which differences between platforms are left.
 3. **Encoded output is pinned.** Output is byte-identical release to release at every depth, with two exceptions: the default vendor string, which carries the version and is written only with tags, and, once, in v1.6.0, some LPC frames from builds in which the compiler fuses products with sums (such as arm64, or amd64 with GOAMD64=v3 or higher), because the analysis no longer lets it. `TestBaseline` in `tools/quality` compares the size and SHA-256 of a synthetic corpus at every level with `testdata/baseline.json`. It pins the encoder decisions the corpus reaches, not every possible input, so a new decision path needs a signal that takes it. A change that moves emitted bytes needs a stated reason and a reviewed refresh (`task quality:gate:update`), never a silent one: "size changed" is what to weigh, "bytes changed, size equal" means a change that was probably not meant. Depths 25 to 32 run a separate int64 path in both encoder and decoder.
 4. **Clean room.** The codec is original work (see `THIRD_PARTY.md`). mewkiz/flac and mycophonic/flac were algorithm references only; do not copy their code, and never import them from shipped code. The int32 kernels, apart from go-flac's own LPC restore, Rice and absolute-sum kernels, are the one vendored block, and they come from the author's own MIT-licensed `tphakala/simd`.
@@ -65,6 +65,7 @@ A change that violates one of these is wrong even if tests pass.
 ```
 flac.go               Version, sentinel errors, StreamInfo, Tag
 doc.go                Package godoc (root package is shared types only)
+asm_check_test.go     Static checks over the assembly of every package (encodings, ISA level, the goroutine register)
 
 pcm/pcm.go            Config (the encoder's single configuration struct)
 pcm/encoder.go        Encoder (io.WriteCloser), NewEncoder, Reset, MaxSampleRate, compression levels 0-8
@@ -85,6 +86,7 @@ internal/rice/        encode, estimate (cost search)
 internal/meta/        metadata block parse and encode, seektable.go, vorbiscomment.go
 internal/bitio/       reader.go (64-bit bulk refill, no per-byte interface dispatch), rice.go (bulk Rice symbol reader), writer.go
 internal/crc/         CRC-8, CRC-16
+internal/memtest/     test helper: slices next to a page that faults
 cmd/wav2flac/         WAV to FLAC demo
 scripts/              bench-encoders.sh (go-flac vs libFLAC, SoX, ffmpeg)
 tools/quality/        output baseline (signal.go, testdata/baseline.json), TestBaseline, report command
@@ -102,6 +104,7 @@ Tests run without audio hardware. The corpus and libFLAC checks skip when their 
 - **IETF corpus and libFLAC.** `pcm/validate_test.go` (`TestCrossValidateLibFLAC`, `task validate`) decodes every `subset` file from the `testdata/flac-test-files` submodule and compares with `flac -d`. It needs the `flac` binary and `git submodule update --init`; it skips without either, CI installs both.
 - **Output baseline.** `TestBaseline` (`tools/quality`) encodes every corpus signal at every level, checks the round trip, and compares size and SHA-256 with `tools/quality/testdata/baseline.json`. Signals use integer arithmetic only and are pure functions of frame and channel, so adding or removing one leaves the other entries alone. A signal change goes in its own commit, apart from an encoder change.
 - **Fuzzing.** `FuzzDecode` (`internal/frame`), `FuzzReadMetadata` (`internal/meta`), `FuzzReadBits`, `FuzzReaderOracle` and `FuzzReadRice` (`internal/bitio`), `FuzzSeek`, `FuzzEncodeRoundTrip` and `FuzzDecodeConvert` (`pcm`), and the `FuzzI32*` kernels against their scalar references. A `-fuzz` pattern that matches nothing passes without running, so run a new target in the package that defines it. CI runs a short smoke of the primary targets; a crasher a run finds is committed under `testdata/fuzz` as a regression seed. New parsing paths get a fuzz target or a seed.
+- **Assembly checks.** `asm_check_test.go` reads every `.s` file of the module: `WORD` encodings against their comments, the ISA level a kernel name declares, use of the goroutine register, dirty upper halves. Run `go test .` after touching assembly; the test of the package itself does not include them.
 - **Scalar-fallback parity.** CI reruns `internal/i32`, `internal/lpc`, `internal/frame`, `pcm` and `tools/quality` with `SIMD_DISABLE=all`, which `simd/cpu` reads, because GitHub amd64 runners have AVX2 and would otherwise never exercise the pure-Go path, and `internal/lpc` with `SIMD_DISABLE=avx` for simd's SSE2 kernel. Such a run needs `-count=1`: the test cache does not track the variable.
 - **Allocation tests.** Per-frame decode and the encoder workspace are guarded by allocation tests (`decode_alloc_test.go`, `frameio_alloc_test.go` for `FrameDecoder`, `workspace_alloc_test.go`); a change on those paths keeps them green.
 - **Architectures.** `go vet` runs for amd64, arm64, arm (GOARM=7) and 386; `internal/rice` and `internal/bitio` run as 386 binaries. Real arm64 hardware is the reference for NEON and Cortex-A76 numbers; do not use QEMU user-mode for arm64 benchmarks or SIMD validation.

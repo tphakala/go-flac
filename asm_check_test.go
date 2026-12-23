@@ -1,8 +1,8 @@
-package i32
+package flac_test
 
 import (
+	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,32 +10,60 @@ import (
 	"github.com/tphakala/simd/asmcheck"
 )
 
-// Static checks over this package's assembly. They read the source files, so they
-// run on every architecture and need no CPU feature.
+// Static checks over the assembly of every package in the module. They read the source
+// files, so they run on every architecture and need no CPU feature.
 
-// asmSuffixes are the only names an assembly file in this package may carry. The
-// checks below select their files by suffix, so a file named otherwise (say
-// rice_avx2.s behind a build tag) would escape all of them.
+// asmSuffixes are the only names an assembly file may carry. The checks below select
+// their files by suffix, so a file named otherwise (say rice_avx2.s behind a build
+// tag) would escape all of them.
 var asmSuffixes = []string{"_amd64.s", "_arm64.s"}
 
-// asmSources returns the contents of this package's assembly files that end in
-// suffix, keyed by file name, and fails when there is none.
-func asmSources(t *testing.T, suffix string) map[string]string {
+// asmFiles returns the path of every assembly file in the module. It leaves out what the
+// go command leaves out of ./...: testdata, vendor, directories that start with a dot or
+// an underscore, and other modules below this one.
+func asmFiles(t *testing.T) []string {
 	t.Helper()
-	files, err := filepath.Glob("*" + suffix)
+	var files []string
+	module := os.DirFS(".")
+	err := fs.WalkDir(module, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && path != "." {
+			_, statErr := fs.Stat(module, path+"/go.mod")
+			otherModule := statErr == nil
+			if name := d.Name(); otherModule || name == "testdata" || name == "vendor" || name[0] == '.' || name[0] == '_' {
+				return fs.SkipDir
+			}
+		}
+		if strings.HasSuffix(path, ".s") {
+			files = append(files, path)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) == 0 {
-		t.Fatalf("no *%s file found in the package", suffix)
-	}
-	out := make(map[string]string, len(files))
-	for _, f := range files {
+	return files
+}
+
+// asmSources returns the contents of the assembly files that end in suffix, keyed by
+// path, and fails when there is none.
+func asmSources(t *testing.T, suffix string) map[string]string {
+	t.Helper()
+	out := make(map[string]string)
+	for _, f := range asmFiles(t) {
+		if !strings.HasSuffix(f, suffix) {
+			continue
+		}
 		src, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
 		out[f] = string(src)
+	}
+	if len(out) == 0 {
+		t.Fatalf("no *%s file found in the module", suffix)
 	}
 	return out
 }
@@ -43,12 +71,8 @@ func asmSources(t *testing.T, suffix string) map[string]string {
 // TestAsmFileNames keeps every assembly file within reach of the suffix-selected
 // checks below.
 func TestAsmFileNames(t *testing.T) {
-	files, err := filepath.Glob("*.s")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range files {
-		if !slices.ContainsFunc(asmSuffixes, func(s string) bool { return strings.HasSuffix(f, s) }) {
+	for _, f := range asmFiles(t) {
+		if !slices.ContainsFunc(asmSuffixes, func(suffix string) bool { return strings.HasSuffix(f, suffix) }) {
 			t.Errorf("%s: assembly file name must end in one of %v", f, asmSuffixes)
 		}
 	}

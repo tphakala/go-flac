@@ -8,10 +8,9 @@ import (
 // Tests for the element-wise integer primitives (Add, Sub) and the FLAC
 // mid/side stereo decorrelation (MidSideEncode, MidSideDecode).
 //
-// As with interleave, the interesting int32 cases are negatives and the type
-// extremes: the SIMD kernels operate on 32-bit lanes, so a kernel that
-// mishandled the sign bit or wrapped differently than Go would be exposed by
-// MinInt32/MaxInt32 inputs.
+// The interesting int32 cases are negatives and the type extremes: the SIMD kernels
+// operate on 32-bit lanes, so a kernel that mishandled the sign bit or wrapped
+// differently than Go would be exposed by MinInt32/MaxInt32 inputs.
 
 func TestAdd(t *testing.T) {
 	tests := []struct {

@@ -54,7 +54,7 @@ jobs:
       - name: LPC restore BMI2 gate (Linux)
         if: runner.os == 'Linux'
         # The AVX2 LPC restore kernel also needs BMI2. Every runner has both, and
-        # the assembly checks in the package do not model BMI2, so only a run with
+        # the checks in asm_check_test.go do not model BMI2, so only a run with
         # BMI2 masked off can catch a gate that stopped testing for it.
         env:
           GODEBUG: cpu.bmi2=off

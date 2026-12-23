@@ -6,20 +6,6 @@ package i32
 // for bit-exact parity against the functions here. They are compiled on every
 // architecture and used directly as the fallback when no SIMD path applies.
 
-func interleave2Go(dst, a, b []int32) {
-	for i := range a {
-		dst[i*2] = a[i]
-		dst[i*2+1] = b[i]
-	}
-}
-
-func deinterleave2Go(a, b, src []int32) {
-	for i := range a {
-		a[i] = src[i*2]
-		b[i] = src[i*2+1]
-	}
-}
-
 func addGo(dst, a, b []int32) {
 	for i := range dst {
 		dst[i] = a[i] + b[i]

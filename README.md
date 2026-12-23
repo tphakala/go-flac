@@ -17,8 +17,8 @@ scalar path, so encoded output is byte-for-byte the same with or without SIMD.
 Most integer kernels live in-tree under internal/i32; the
 [github.com/tphakala/simd](https://github.com/tphakala/simd) module supplies CPU
 feature detection, LPC windowing and autocorrelation, 16- and 24-bit stereo output
-packing, and CRC-16, and brings one transitive dependency, golang.org/x/sys
-(golang.org/x/arch in go.mod is used by tests only).
+packing, sample shifts, and CRC-16, and brings one transitive dependency,
+golang.org/x/sys (golang.org/x/arch in go.mod is used by tests only).
 
 It is the FLAC member of a family of pure-Go audio libraries that also covers
 [WAV](https://github.com/tphakala/go-wav),

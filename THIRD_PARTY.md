@@ -53,6 +53,6 @@ not a copy.
 - github.com/tphakala/simd also remains a normal module dependency for the parts
   that did not move in-tree: simd/cpu (CPU feature detection, used by the vendored
   kernels' dispatch), simd/f64 (LPC windowing and autocorrelation), simd/i32 (stereo
-  output packing), and simd/crc (FLAC CRC-16). The only transitive dependency of the
-  shipped code is golang.org/x/sys. golang.org/x/arch is listed in go.mod because a
-  test imports simd/asmcheck.
+  output packing, sample shifts), and simd/crc (FLAC CRC-16). The only transitive
+  dependency of the shipped code is golang.org/x/sys. golang.org/x/arch is listed in
+  go.mod because a test imports simd/asmcheck.
