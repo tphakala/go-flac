@@ -21,8 +21,8 @@ const (
 	// FrameNotFound: no valid frame begins anywhere in the buffer.
 	FrameNotFound
 	// FrameTruncated: the scan cannot tell. A frame start decoded cleanly until the data
-	// ran out and no valid frame follows it, or the budget is used up. When the data can
-	// be continued, the caller should supply more bytes from the same base and retry.
+	// ran out and no valid frame follows it, or the budget is used up. When budget is left
+	// and the data can be continued, the caller should retry from start with more bytes.
 	FrameTruncated
 )
 

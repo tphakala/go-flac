@@ -388,9 +388,10 @@ const maxScanCost = 1024
 // trailing bytes, such as a tag, are ignored unless they look like a cut frame or a long
 // run of damaged ones.
 //
-// A target in an earlier, good frame still lands. Reading on from there reports a cut or
-// damaged frame when it gets to it, but missing frames read as a plain io.EOF, because a
-// seek turns the end-of-stream checks off.
+// A target in an earlier, good frame still lands, unless the numbering cannot be told or
+// the limit above is reached first. Reading on from there reports a cut or damaged frame
+// when it gets to it, but missing frames read as a plain io.EOF, because a seek turns the
+// end-of-stream checks off.
 //
 // A seek whose target lies in a frame that declares a sample rate, channel count or bit
 // depth other than STREAMINFO fails with an error wrapping flac.ErrStreamInfoMismatch,
