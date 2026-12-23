@@ -38,7 +38,7 @@ func genInRange(bits, channels, n int) []int32 {
 	return out
 }
 
-// unpackSamples reads little-endian signed samples of bytesPS bytes, sign-extending
+// unpackLE reads little-endian signed samples of bytesPS bytes, sign-extending
 // from the top of the container.
 func unpackLE(b []byte, bytesPS int) []int32 {
 	out := make([]int32, 0, len(b)/bytesPS)

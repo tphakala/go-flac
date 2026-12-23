@@ -1,5 +1,5 @@
 // Package flac provides a native Go FLAC encoder and decoder. It uses no CGO and
-// no external binaries; the encoder hot paths are SIMD-accelerated behind a
+// no external binaries; the hot paths are SIMD-accelerated behind a
 // pure-Go fallback (bit-identical output), so it builds and runs on every Go
 // target.
 //
