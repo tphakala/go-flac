@@ -187,13 +187,23 @@ func TestDecoderMemoryIndependentOfFrameSize(t *testing.T) {
 	const limit = 1 << 20 // bytes; the read block is 64 KiB, everything else is far smaller
 	stream := wideMonoStream(t, rangeFrameSamples, rangeFrameSamples, rangeFrameSamples, oversizedFrame(0))
 
-	got := allocatedBytes(func() {
-		n, err := io.Copy(io.Discard, mustDecoder(t, bytes.NewReader(stream)))
-		if err != nil || n != 4*rangeFrameSamples {
-			t.Fatalf("decoded %d bytes, err %v, want %d and no error", n, err, 4*rangeFrameSamples)
-		}
-	})
-	if got > limit {
-		t.Errorf("decoding a stream of %d bytes allocated %d bytes, want at most %d", len(stream), got, limit)
+	for _, c := range []struct {
+		name string
+		src  func(*Decoder) io.Reader
+	}{
+		{"WriteTo", func(d *Decoder) io.Reader { return d }},          // io.Copy prefers it to Read
+		{"Read", func(d *Decoder) io.Reader { return readerOnly{d} }}, // hides WriteTo
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := allocatedBytes(func() {
+				n, err := io.Copy(io.Discard, c.src(mustDecoder(t, bytes.NewReader(stream))))
+				if err != nil || n != 4*rangeFrameSamples {
+					t.Fatalf("decoded %d bytes, err %v, want %d and no error", n, err, 4*rangeFrameSamples)
+				}
+			})
+			if got > limit {
+				t.Errorf("decoding a stream of %d bytes allocated %d bytes, want at most %d", len(stream), got, limit)
+			}
+		})
 	}
 }
