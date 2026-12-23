@@ -2,8 +2,10 @@ package bitio
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"math/rand"
+	randv2 "math/rand/v2"
 	"testing"
 )
 
@@ -214,5 +216,105 @@ func checkWriteRice[T ~int32 | ~int64](t *testing.T, res []T, k, fill uint) {
 	o.align()
 	if !bytes.Equal(w.Bytes(), o.completeBytes()) {
 		t.Fatalf("k=%d fill=%d res=%d: output differs from the oracle", k, fill, res)
+	}
+}
+
+// TestWriteRiceLongPartitions runs checkWriteRiceKernel over partitions of many blocks. The
+// overlong codes of longPartition, the lengths and the room move every place where the
+// kernel stops and the portable loop goes on.
+func TestWriteRiceLongPartitions(t *testing.T) {
+	for k := range uint(31) {
+		t.Run(fmt.Sprintf("k %d", k), func(t *testing.T) {
+			t.Parallel()
+			rng := randv2.New(randv2.NewPCG(uint64(k), 1))
+			for fill := range uint(64) {
+				for range 12 {
+					res := make([]int32, rng.IntN(200))
+					for i, u := range longPartition(rng, len(res), k) {
+						res[i] = unfold[int32](u & math.MaxUint32)
+					}
+					checkWriteRiceKernel(t, res, k, fill, rng.IntN(600))
+				}
+			}
+		})
+	}
+}
+
+// checkWriteRiceKernel compares WriteRice, which a kernel may take, with the portable loop,
+// which TestWriteRiceMatchesOracle checks. Both start with fill bits in the register, and
+// the first with room bytes of spare capacity.
+func checkWriteRiceKernel(t *testing.T, res []int32, k, fill uint, room int) {
+	t.Helper()
+	if !hasRiceWriteKernel {
+		t.Skip("no kernel for this CPU")
+	}
+	got, want := &Writer{buf: make([]byte, 0, room)}, NewWriter()
+	for range fill {
+		got.WriteBits(1, 1)
+		want.WriteBits(1, 1)
+	}
+	WriteRice(got, res, k)
+	writeRiceGo(want, res, k)
+	for _, w := range []*Writer{got, want} {
+		w.WriteBits(1, 57) // zeros show a register left dirty below its fill
+		w.AlignByte()
+	}
+	if !bytes.Equal(got.Bytes(), want.Bytes()) {
+		t.Fatalf("k=%d fill=%d room=%d res=%d:\n got % x\nwant % x", k, fill, room, res, got.Bytes(), want.Bytes())
+	}
+}
+
+// TestWriteRiceKeepsReservedCapacity checks that WriteRice does not reallocate a buffer that
+// has room for its codes to the last byte, which is what a caller of Grow relies on.
+func TestWriteRiceKeepsReservedCapacity(t *testing.T) {
+	const k = 5
+	res := benchResiduals(1000, k)
+	ref := NewWriter()
+	WriteRice(ref, res, k)
+	ref.AlignByte()
+	size := len(ref.Bytes())
+
+	w := &Writer{buf: make([]byte, 0, size)}
+	WriteRice(w, res, k)
+	w.AlignByte()
+	if got := cap(w.buf); got != size {
+		t.Errorf("capacity went from %d to %d bytes", size, got)
+	}
+}
+
+// TestWriteRice32StopsAtLongCodes checks where the kernel stops against the rule stated at
+// writeRiceBlocks, for quotients up to the largest there is. WriteRice cannot show those: at
+// a small parameter one such code takes half a gigabyte.
+func TestWriteRice32StopsAtLongCodes(t *testing.T) {
+	if !hasRiceWriteKernel {
+		t.Skip("no kernel for this CPU")
+	}
+	buf := make([]byte, 1024)
+	for k := range uint(maxRiceKernelParam + 1) {
+		rng := randv2.New(randv2.NewPCG(uint64(k), 4))
+		fits := (56 - 2*(k+1)) << k // the largest value that fits next to a quotient of 0
+		for range 2000 {
+			res := make([]int32, 32)
+			var pairs [16]uint64 // the length of each two neighbouring codes
+			for i := range res {
+				u := uint64(rng.Uint32N(2 << k))
+				if rng.Uint32N(12) == 0 {
+					u = []uint64{uint64(fits), uint64(fits + 1<<k), 1 << 31, math.MaxUint32 - 1, math.MaxUint32}[rng.IntN(5)]
+				}
+				res[i] = unfold[int32](u)
+				pairs[i/2] += u>>k + 1 + uint64(k)
+			}
+			want, wantBits := 0, uint64(5)
+			for want < len(res) && max(pairs[want/2], pairs[want/2+1], pairs[want/2+2], pairs[want/2+3]) <= 56 {
+				for _, bits := range pairs[want/2 : want/2+4] {
+					wantBits += bits
+				}
+				want += 8
+			}
+			n, pos, _, npend := writeRice32(res, buf, k, 0x15, 5)
+			if gotBits := uint64(8*pos) + uint64(npend); n != want || gotBits != wantBits {
+				t.Fatalf("k=%d pairs=%d: took %d residuals in %d bits, want %d in %d", k, pairs, n, gotBits, want, wantBits)
+			}
+		}
 	}
 }
