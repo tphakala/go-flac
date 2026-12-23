@@ -2,6 +2,7 @@ package pcm
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -274,6 +275,43 @@ func TestDecoderToleratesMalformedVorbisComment(t *testing.T) {
 	if !bytes.Equal(out.Bytes(), pcm) {
 		t.Errorf("decoded PCM differs from input after skipping a malformed tag block")
 	}
+}
+
+// TestDecoderKeepsCommentsAsCoded pins what the comments cost while a decoder lives, before
+// and after Tags. An empty one is 4 bytes in the stream, and 8 to 32 as a string or a
+// flac.Tag.
+func TestDecoderKeepsCommentsAsCoded(t *testing.T) {
+	const n = 1 << 18
+	block := meta.EncodeVorbisComment("", make([]string, n))
+	var stream bytes.Buffer
+	si := meta.EncodeStreamInfo(flac.StreamInfo{SampleRate: 44100, Channels: 1, BitDepth: 16}, 4096, 4096, 0, 0)
+	if err := meta.WriteStreamHeaderEx(&stream, si, false); err != nil {
+		t.Fatal(err)
+	}
+	stream.Write(meta.EncodeBlockHeader(true, meta.TypeVorbisComment, len(block)))
+	stream.Write(block)
+
+	heap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	before := heap()
+	checkKept := func(when string) {
+		t.Helper()
+		if kept := heap() - before; kept > int64(len(block))*3/2 {
+			t.Errorf("%s Tags, a block of %d bytes keeps %d", when, len(block), kept)
+		}
+	}
+	d := mustDecoder(t, bytes.NewReader(stream.Bytes()))
+	checkKept("before")
+	if got := len(d.Tags()); got != n {
+		t.Fatalf("%d tags, want %d", got, n)
+	}
+	checkKept("after")
+	runtime.KeepAlive(d)
+	runtime.KeepAlive(block)
 }
 
 func TestEncoderNoTagsWritesNoVorbisComment(t *testing.T) {

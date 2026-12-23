@@ -3,9 +3,11 @@ package meta
 import (
 	"encoding/binary"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"weak"
 
 	flac "github.com/tphakala/go-flac"
 )
@@ -70,6 +72,7 @@ func TestVorbisCommentRoundTrip(t *testing.T) {
 		{"utf8 value", "v", []string{"TITLE=Sång=with=equals"}},
 		{"empty value", "v", []string{"COMMENT="}},
 		{"empty comments", "v", []string{"", "GENRE=G", ""}},
+		{"no name or no equals sign", "v", []string{"Live recording", "=nameless"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,8 +95,9 @@ func TestVorbisCommentRoundTrip(t *testing.T) {
 // one, and that neither the padding nor a long vendor string is kept with the comments.
 func TestCommentsHoldOnlyTheirBytes(t *testing.T) {
 	const comment = "DATE=2026"
-	body := EncodeVorbisComment(strings.Repeat("v", 1<<16), []string{comment})
-	_, comments, err := parseVorbisComment(append(body, make([]byte, 1<<16)...))
+	body := append(EncodeVorbisComment(strings.Repeat("v", 1<<16), []string{comment}), make([]byte, 1<<16)...)
+	block := weak.Make(&body[0])
+	_, comments, err := parseVorbisComment(body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +107,11 @@ func TestCommentsHoldOnlyTheirBytes(t *testing.T) {
 	if n := cap(comments.coded); n > 64 {
 		t.Errorf("a comment of %d bytes keeps %d", len(comment), n)
 	}
+	runtime.GC()
+	if block.Value() != nil {
+		t.Error("the comments point into the block and keep all of it")
+	}
+	runtime.KeepAlive(comments)
 }
 
 func TestParseVorbisCommentRejectsTruncation(t *testing.T) {
