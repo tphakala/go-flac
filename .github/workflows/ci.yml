@@ -62,14 +62,16 @@ jobs:
 
       - name: SIMD scalar-fallback parity (Linux)
         if: runner.os == 'Linux'
-        # The int32 kernels in internal/i32 have a pure-Go fallback for hosts
-        # without AVX2/NEON. GitHub amd64 runners have AVX2, so the default run
-        # above exercises the assembly path; forcing cpu.avx2=off here runs the
-        # same suites on the pure-Go path so both stay proven bit-exact and a
-        # fallback-only host cannot pass while the kernels go untested.
-        env:
-          GODEBUG: cpu.avx2=off
-        run: go test -timeout 20m ./internal/i32/... ./internal/lpc/... ./internal/frame/... ./pcm/... ./tools/quality/...
+        # The kernels in internal/i32 and in simd have a pure-Go fallback for hosts
+        # without the CPU features they need. GitHub amd64 runners have AVX2, so the
+        # default run above exercises the assembly path. SIMD_DISABLE, which simd/cpu
+        # reads, turns features off: all of them, so that the same suites run on the
+        # pure-Go path and both stay proven bit-exact, and AVX alone, for the SSE2
+        # kernel of the LPC window, which no other run reaches. -count=1, because the
+        # test cache does not track the variable.
+        run: |
+          SIMD_DISABLE=all go test -count=1 -timeout 20m ./internal/i32/... ./internal/lpc/... ./internal/frame/... ./pcm/... ./tools/quality/...
+          SIMD_DISABLE=avx go test -count=1 ./internal/lpc
 
       - name: Rice and bitio 32-bit guard (Linux)
         if: runner.os == 'Linux'
@@ -127,6 +129,9 @@ jobs:
         uses: golangci/golangci-lint-action@v10.0.0
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
+          # The cache does not notice a changed file in rules/. It would answer for
+          # every package the change leaves alone with the results of the old rules.
+          skip-cache: true
 
   vet:
     name: Vet
