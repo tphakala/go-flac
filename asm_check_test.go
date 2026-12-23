@@ -105,7 +105,7 @@ func TestAsmWordEncodings(t *testing.T) {
 // kernel not named for it, and a V-prefixed instruction or YMM/ZMM operand in one
 // whose name does not contain AVX. asmcheck has no class for BMI2 and LZCNT, so a
 // kernel that needs one on top of AVX2 has a gate test of its own:
-// TestLPCRestoreSIMD_GateFeatures and TestRiceKernelGates. asmcheck does not expand
+// TestGateFeatures and TestRiceKernelGates. asmcheck does not expand
 // macros here, so a kernel's ISA-defining instructions must stay outside them.
 func TestAmd64KernelISALevel(t *testing.T) {
 	for file, src := range asmSources(t, "_amd64.s") {

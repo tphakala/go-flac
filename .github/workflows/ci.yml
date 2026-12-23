@@ -51,14 +51,15 @@ jobs:
         # the default 10m per-package timeout on CI runners.
         run: go test -race -timeout 20m ./...
 
-      - name: BMI2 and LZCNT gates (Linux)
+      - name: CPU feature gates (Linux)
         if: runner.os == 'Linux'
         # The AVX2 kernels of the LPC restore and of the Rice coder also need BMI2, and
-        # the one that reads Rice codes needs LZCNT. Every runner has them all, and the
-        # checks in asm_check_test.go model neither, so only a run with one of them
-        # masked off can catch a gate that stopped testing for it. The Go runtime calls
+        # the one that reads Rice codes needs LZCNT. Every amd64 runner has them all, and
+        # the checks in asm_check_test.go do not look at gates, so only a run with one of
+        # them masked off can catch a gate that stopped testing for it. The Go runtime calls
         # lzcnt an unknown feature; golang.org/x/sys, which simd/cpu reads, knows it.
         run: |
+          GODEBUG=cpu.avx2=off go test ./internal/i32 ./internal/bitio
           GODEBUG=cpu.bmi2=off go test ./internal/i32 ./internal/bitio
           GODEBUG=cpu.lzcnt=off go test ./internal/bitio
 
