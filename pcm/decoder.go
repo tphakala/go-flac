@@ -386,8 +386,8 @@ const maxScanCost = 1024
 // last good frame normally positions at the end of that frame. The seek fails instead
 // when the source ends inside a later frame, after its first two bytes, or when a
 // damaged frame whose sync code is intact directly follows the last good one. Other
-// trailing bytes, such as a tag, are ignored unless they look like a cut frame or a long
-// run of damaged ones.
+// trailing bytes, such as a tag, are ignored unless they look like a cut frame or like too
+// many damaged ones.
 //
 // A target in an earlier, good frame still lands, unless the numbering cannot be told or
 // the limit above is reached first. Reading on from there reports a cut or damaged frame
@@ -493,8 +493,7 @@ func (d *Decoder) searchFrame(target int64) (found foundFrame, ok bool, err erro
 		if err != nil {
 			return foundFrame{}, false, err
 		}
-		if pf := &d.probeFrame; res == frame.FrameFound && !d.learned && !pf.VariableBlockSize && pf.BlockSize > d.nominalBlock {
-			// STREAMINFO does not explain this frame, so its position is not known yet.
+		if res == frame.FrameFound && d.unexplained() {
 			if err := d.learnNumbering(); err != nil {
 				return foundFrame{}, false, err
 			}
@@ -521,6 +520,12 @@ func (d *Decoder) searchFrame(target int64) (found foundFrame, ok bool, err erro
 			}
 			if err != nil {
 				return foundFrame{}, false, err
+			}
+			if d.unexplained() { // as above
+				if err := d.learnNumbering(); err != nil {
+					return foundFrame{}, false, err
+				}
+				continue
 			}
 		}
 		if target < fr.next {
@@ -643,6 +648,13 @@ func (d *Decoder) probe(b int64) (fr foundFrame, res frame.FindResult, err error
 	return foundFrame{}, frame.FrameNotFound, nil
 }
 
+// unexplained reports whether d.probeFrame has a number that STREAMINFO does not explain
+// and learnNumbering has not looked into yet, so that its position is not known: STREAMINFO
+// gives no single block size, or one that the frame exceeds.
+func (d *Decoder) unexplained() bool {
+	return !d.learned && !d.probeFrame.VariableBlockSize && d.probeFrame.BlockSize > d.nominalBlock
+}
+
 // learnNumbering finds out from the first two good frames what the numbers of
 // fixed-blocksize frames count, for a stream whose STREAMINFO does not say: it gives
 // different minimum and maximum block sizes, or none, or a maximum the frames exceed.
@@ -671,9 +683,11 @@ func (d *Decoder) learnNumbering() error {
 	if res != frame.FrameFound {
 		_, err = d.decodeAt(first.end) // as above
 	}
-	// A probe that gives up, at its largest window or on the budget, does not show that no
-	// other good frame is left.
-	gaveUp := d.scanBudget < 0 || max(first.end, d.probeOff+int64(len(d.probeBuf))) < d.streamEnd
+	// A probe that gave up on the budget does not show that no other good frame is left. Nor
+	// does one whose last read stopped before the end of the source, at the largest window
+	// or because the source has shrunk.
+	gaveUp := res == frame.FrameTruncated && d.scanBudget < 0 ||
+		max(first.end, d.probeOff+int64(len(d.probeBuf))) < d.streamEnd
 	switch {
 	case err == nil && d.probeFrame.Number >= num+uint64(step):
 		step = 1

@@ -192,8 +192,8 @@ func wideMonoStream(t *testing.T, total uint64, minBlock, maxBlock int, frames .
 }
 
 // TestSeekLearnsFromFrameLargerThanProbeWindow pins that a frame that does not fit the
-// probe window still shows how the frames are numbered, as the first frame and as the
-// second.
+// probe window still shows how the frames are numbered, as the first frame, as the second
+// and as both.
 func TestSeekLearnsFromFrameLargerThanProbeWindow(t *testing.T) {
 	const block = rangeFrameSamples
 	small := func(num int) []byte { return rangeTestFrame(num, rangeTestSamples(500)) }
@@ -210,6 +210,10 @@ func TestSeekLearnsFromFrameLargerThanProbeWindow(t *testing.T) {
 			checkMonoSeek(t, dec, 2*block+3, 2*block+3, 32, 503)
 		})
 	}
+	t.Run("both frames, sample numbers", func(t *testing.T) {
+		dec := mustDecoder(t, bytes.NewReader(wideMonoStream(t, 2*block, block, 2*block, oversizedFrame(0), oversizedFrame(block))))
+		checkMonoSeek(t, dec, block+3, block+3, 32, 0)
+	})
 }
 
 // TestLearnNumberingFromOnlyFrame pins that a frame larger than the probe window that ends
@@ -487,6 +491,35 @@ func TestSeekNumberingShrunkSource(t *testing.T) {
 	}
 	src.Reset(stream)
 	checkMonoSeek(t, dec, target, target, 16, samples[target])
+}
+
+// TestSeekNumberingGrownSource pins that a seek does not place a frame before the numbering
+// is known when only the strict decode reaches it, here because the source has grown since
+// the decoder was built. The frame has number 7, so it does not start at sample 0.
+func TestSeekNumberingGrownSource(t *testing.T) {
+	fromSeven := func(i, _ int) uint64 { return uint64(i) + 7 }
+	stream, offs, _ := numberedStream(t, 100, 4608, []int{4608, 2304}, fromSeven)
+	src := bytes.NewReader(stream[:offs[0]+100])
+	dec := mustDecoder(t, src)
+	src.Reset(stream)
+	checkSeekFails(t, dec, 100, flac.ErrTruncatedStream)
+}
+
+// TestSeekSingleFrameAfterScanLimit pins that a stream of one good frame is still found when
+// bytes inside that frame have used up the budget for rejected frame starts: nothing, or
+// only a tag, follows the frame, so the seek has missed nothing.
+func TestSeekSingleFrameAfterScanLimit(t *testing.T) {
+	const block = 65535
+	stream, offs, samples := numberedStream(t, 16, block, []int{block}, byIndex)
+	start := []byte{0xFF, 0xF8, 0x70, 0x70, 0x00, 0xFF, 0xFF, 0, 0x80} // 8 channels of 65536 samples, bad subframe
+	start[7] = crc.Checksum8(start[:7])
+	f := stream[offs[0]:]                         // the samples are stored verbatim
+	copy(f[len(f)/2+8:], bytes.Repeat(start, 20)) // where the first probe of the seek begins
+	binary.BigEndian.PutUint16(f[len(f)-2:], crc.Checksum16(f[:len(f)-2]))
+	for _, trailer := range [][]byte{nil, append([]byte("TAG"), make([]byte, 125)...)} {
+		src := bytes.NewReader(append(bytes.Clone(stream), trailer...))
+		checkMonoSeek(t, mustDecoder(t, src), 100, 100, 16, samples[100])
+	}
 }
 
 // TestSeekVariableBlockSizeFrames pins that a seek takes the numbers of frames of the
