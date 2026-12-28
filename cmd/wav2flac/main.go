@@ -62,8 +62,8 @@ func readWAVHeader(r io.Reader) (wavFormat, error) {
 			if size < 16 {
 				return f, fmt.Errorf("fmt chunk too small (%d bytes)", size)
 			}
-			b := make([]byte, size)
-			if _, err := io.ReadFull(r, b); err != nil {
+			var b [16]byte
+			if _, err := io.ReadFull(r, b[:]); err != nil {
 				return f, fmt.Errorf("read fmt chunk: %w", err)
 			}
 			audioFormat := binary.LittleEndian.Uint16(b[0:2])
@@ -74,10 +74,9 @@ func readWAVHeader(r io.Reader) (wavFormat, error) {
 			f.sampleRate = int(binary.LittleEndian.Uint32(b[4:8]))
 			f.bitsPerSample = int(binary.LittleEndian.Uint16(b[14:16]))
 			haveFmt = true
-			if size%2 == 1 { // chunks are word-aligned: skip the pad byte
-				if _, err := io.CopyN(io.Discard, r, 1); err != nil {
-					return f, err
-				}
+			// Skip the extension, and the pad byte: chunks are word-aligned.
+			if _, err := io.CopyN(io.Discard, r, int64(size)-int64(len(b))+int64(size%2)); err != nil {
+				return f, fmt.Errorf("skip fmt extension: %w", err)
 			}
 		case "data":
 			if !haveFmt {
