@@ -3,6 +3,7 @@ package flac_test
 import (
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -103,10 +104,9 @@ func TestAsmWordEncodings(t *testing.T) {
 
 // TestAmd64KernelISALevel rejects an AVX2 or AVX-512 instruction in an amd64
 // kernel not named for it, and a V-prefixed instruction or YMM/ZMM operand in one
-// whose name does not contain AVX. asmcheck has no class for BMI2 and LZCNT, so a
-// kernel that needs one on top of AVX2 has a gate test of its own:
-// TestGateFeatures and TestRiceKernelGates. asmcheck does not expand
-// macros here, so a kernel's ISA-defining instructions must stay outside them.
+// whose name does not contain AVX. It has no class for BMI2 and LZCNT;
+// TestKernelDispatch sees those. asmcheck does not expand macros here, so a
+// kernel's ISA-defining instructions must stay outside them.
 func TestAmd64KernelISALevel(t *testing.T) {
 	for file, src := range asmSources(t, "_amd64.s") {
 		kernels := asmcheck.ScanX86Source(src)
@@ -161,6 +161,28 @@ func TestAmd64KernelUpperState(t *testing.T) {
 		for _, k := range kernels {
 			for _, is := range k.Issues {
 				t.Errorf("%s:%d  %s: %s  <- %s", file, is.Line, k.Name, is.Text, is.Reason)
+			}
+		}
+	}
+}
+
+// TestKernelDispatch rejects a kernel that Go code can run on a CPU without a feature
+// the kernel needs, and one that never runs. No other test sees either on a CPU that
+// has the features: a kernel and the Go loop beside it give the same results.
+func TestKernelDispatch(t *testing.T) {
+	for _, suffix := range asmSuffixes {
+		goarch := strings.TrimSuffix(strings.TrimPrefix(suffix, "_"), ".s")
+		dirs := make(map[string]bool)
+		for file := range asmSources(t, suffix) {
+			dirs[filepath.Dir(file)] = true
+		}
+		for dir := range dirs {
+			issues, err := asmcheck.CheckDispatch(dir, "linux", goarch)
+			if err != nil {
+				t.Errorf("%s: %v", goarch, err)
+			}
+			for _, is := range issues {
+				t.Errorf("%s: %s", is.Pos, is.Message)
 			}
 		}
 	}
