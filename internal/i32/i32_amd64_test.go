@@ -303,10 +303,10 @@ func TestMaxScalarRestoreOrderNarrow_IsTheMeasuredCeiling(t *testing.T) {
 	}
 }
 
-// TestGateFeatures pins the CPU features the kernels are gated on: AVX2, and for the
-// restore kernel BMI2 as well, for SARXQ. No static check looks at a gate, and CPUs with
-// AVX2 normally have BMI2, so it takes a run with GODEBUG=cpu.avx2=off or cpu.bmi2=off
-// to tell a gate that lost the feature from a correct one.
+// TestGateFeatures checks that the gates ask for no more than the kernels need: AVX2, and
+// for the restore kernel BMI2 as well, for SARXQ. More would turn the kernels off on CPUs
+// that can run them. It takes a CPU without the extra feature to see that. For a gate
+// that asks for less, see TestKernelDispatch at the root of the module.
 func TestGateFeatures(t *testing.T) {
 	if hasAVX2 != cpu.X86.AVX2 {
 		t.Errorf("hasAVX2 = %v, want %v", hasAVX2, cpu.X86.AVX2)

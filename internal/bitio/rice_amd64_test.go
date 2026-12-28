@@ -8,8 +8,9 @@ import (
 	"github.com/tphakala/simd/cpu"
 )
 
-// TestRiceKernelGates pins the CPU features the kernels are dispatched on. Every CPU in CI has
-// all of them, so only the runs that mask one can see a gate that stopped testing for it.
+// TestRiceKernelGates checks that the gates ask for no more than the kernels need, which would
+// turn a kernel off on CPUs that can run it. It takes a CPU without the extra feature to see
+// that. For a gate that asks for less, see TestKernelDispatch at the root of the module.
 func TestRiceKernelGates(t *testing.T) {
 	if want := cpu.X86.AVX2 && cpu.X86.BMI2; hasRiceWriteKernel != want {
 		t.Errorf("hasRiceWriteKernel = %v, want %v", hasRiceWriteKernel, want)

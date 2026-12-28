@@ -267,7 +267,7 @@ func TestMinMaxNEON_ParityWithGo(t *testing.T) {
 // generation (see the tables at maxScalarRestoreOrderNarrow). The values are literals
 // so that a retune has to change the test as well, which keeps
 // TestLPCRestoreNarrow_EdgeOfPredicate from comparing the variable with itself. A
-// machine reaches both with a second run under SIMD_DISABLE=dotprod.
+// machine reaches both with a second run under SIMD_DISABLE=dotprod and -count=1.
 var wantMaxScalarRestoreOrderNarrow = func() int {
 	if cpu.ARM64.DOTPROD {
 		return 5

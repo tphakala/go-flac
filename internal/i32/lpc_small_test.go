@@ -280,7 +280,7 @@ func TestLPCRestoreSmallOrder_Random(t *testing.T) {
 // TestLPCRestoreDispatch_ParityWithGo is untagged and goes through the public
 // LPCRestore, so it covers the per-architecture scalar routing and lpcRestoreI32 on
 // every build variant (amd64, arm64 and the generic fallback). Under
-// GODEBUG=cpu.avx2=off it also covers the amd64 fallback: the unrolled kernels
+// SIMD_DISABLE=all it also covers the amd64 fallback: the unrolled kernels
 // through maxScalarKernelOrder and lpcRestoreGo above them. The orders past
 // maxLPCRestoreOrder must take the pure-Go path everywhere: the first needs one
 // vector group more than the NEON kernel has, the last overruns the coefficient

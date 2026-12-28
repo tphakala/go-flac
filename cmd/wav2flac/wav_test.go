@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-flac/pcm"
@@ -66,6 +69,37 @@ func TestReadWAVHeaderSkipsChunksAndPadding(t *testing.T) {
 	}
 	if f.channels != 1 || f.sampleRate != 48000 || f.bitsPerSample != 24 {
 		t.Fatalf("got %+v", f)
+	}
+}
+
+// TestReadWAVHeaderFmtExtension checks that the walk goes on behind a fmt chunk of more
+// than 16 bytes, and that a size the file does not have is an error and not a buffer.
+func TestReadWAVHeaderFmtExtension(t *testing.T) {
+	const fmtEnd = 12 + 8 + 16
+	wav := buildWAV(wavFormatExtensible, 2, 96000, 24, make([]byte, 12))
+	withFmtSize := func(size uint32, ext int) []byte {
+		b := slices.Insert(slices.Clone(wav), fmtEnd, bytes.Repeat([]byte{0xAA}, ext)...)
+		binary.LittleEndian.PutUint32(b[16:], size)
+		return b
+	}
+	for _, size := range []int{18, 19, 40} {
+		f, err := readWAVHeader(bytes.NewReader(withFmtSize(uint32(size), size-16+size%2)))
+		if err != nil || f.sampleRate != 96000 || f.bitsPerSample != 24 || f.dataLen != 12 {
+			t.Errorf("fmt chunk of %d bytes: %+v, %v", size, f, err)
+		}
+	}
+
+	for _, size := range []uint32{1 << 30, math.MaxUint32} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := readWAVHeader(bytes.NewReader(withFmtSize(size, 0)))
+		runtime.ReadMemStats(&after)
+		if err == nil {
+			t.Errorf("fmt chunk that claims %d bytes, more than the file has: want error", size)
+		}
+		if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
+			t.Errorf("allocated %d bytes for a fmt chunk that claims %d", got, size)
+		}
 	}
 }
 

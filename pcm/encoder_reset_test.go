@@ -3,7 +3,9 @@ package pcm
 import (
 	"bytes"
 	"io"
+	"runtime"
 	"testing"
+	"weak"
 )
 
 // writeAndClose feeds pcmBytes to enc in odd-sized chunks (to exercise the
@@ -274,13 +276,16 @@ func TestEncoderResetReleasesOversizedSeekTable(t *testing.T) {
 		t.Fatalf("setup: expected an oversized points reservation, got cap=%d", cap(enc.points))
 	}
 
+	// A weak pointer, because cap does not show an array held behind a clipped slice.
+	points := weak.Make(&enc.points[:1][0])
 	if err := enc.Reset(&seekBuffer{}, plain); err != nil {
 		t.Fatalf("Reset(plain): %v", err)
 	}
-	if cap(enc.points) > defaultSeekMaxPoints {
-		t.Fatalf("Reset retained oversized seek-point array: cap=%d, want <= %d",
-			cap(enc.points), defaultSeekMaxPoints)
+	runtime.GC()
+	if points.Value() != nil {
+		t.Fatal("Reset retained the oversized seek-point array")
 	}
+	runtime.KeepAlive(enc)
 }
 
 // TestEncoderResetRetainsCeilingSeekTableCap is the non-regression companion to
