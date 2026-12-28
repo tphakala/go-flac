@@ -137,7 +137,7 @@ Run `task check` before pushing. The race-instrumented `pcm` suite (corpus re-en
 
 - **Lint.** Config is `.golangci.yaml` (gocritic with ruleguard from `rules/*.go`, revive, errorlint, exhaustive with `default` counting as exhaustive, gocognit 50, `modernize` on, `unused` off). `pcm.Config` is passed by value on purpose and `hugeParam` is raised to 128 bytes for it. Use `errors.New` for constant messages.
 - **No `//nolint` without a linter name and a reason.** If a linter is wrong often enough to silence globally, change `.golangci.yaml` with a comment saying why.
-- **Errors.** Wrap with `%w`. Error strings carry the `go-flac:` prefix (`go-flac/pcm:` for errors defined in `pcm`).
+- **Errors.** Wrap with `%w`. Error strings carry the prefix `go-flac:` in the root package and `go-flac/pcm:` in `pcm`. In `internal` it is the name of the part (`meta:`, `frame:`, `subframe:`, `rice:`), because the sentinel that the text wraps names the library.
 - **Comments.** Explain why: the FLAC format rule where it is not obvious, the failure being avoided, the measurement behind a threshold or cutover. Match the existing density; the rationale on `DefaultMaxDecodedBytes` and `Config` fields is the model for documenting a limit or an option.
 - **Modern Go.** Use current language and standard library features where they make code simpler (`min`/`max` builtins, range-over-int, `errors.AsType`). The ruleguard matchers carry these patterns.
 - **Version.** `flac.Version` in `flac.go` is bumped in its own `chore: bump version to X.Y.Z` commit. A `v*.*.*` tag triggers the release workflow, which creates a draft GitHub release with generated notes.
