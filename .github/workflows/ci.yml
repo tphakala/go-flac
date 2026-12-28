@@ -57,12 +57,14 @@ jobs:
         # hosts without the CPU features they need. GitHub amd64 runners have AVX2, so the
         # default run above exercises the assembly path. SIMD_DISABLE, which simd/cpu
         # reads, turns features off: all of them, so that the same suites run on the
-        # pure-Go path and both stay proven bit-exact, and AVX alone, for the SSE2
-        # kernel of the LPC window, which no other run reaches. -count=1, because the
-        # test cache does not track the variable.
+        # pure-Go path and both stay proven bit-exact; AVX alone, for the SSE2
+        # kernel of the LPC window, which no other run reaches; and AVX-512, because on
+        # a runner that has it the gate tests pass with a gate that asks for it.
+        # -count=1, because the test cache does not track the variable.
         run: |
           SIMD_DISABLE=all go test -count=1 -timeout 20m ./...
           SIMD_DISABLE=avx go test -count=1 ./internal/lpc
+          SIMD_DISABLE=avx512 go test -count=1 ./internal/i32 ./internal/bitio
 
       - name: LPC restore cutover of older arm64 cores (macOS)
         if: runner.os == 'macOS'
