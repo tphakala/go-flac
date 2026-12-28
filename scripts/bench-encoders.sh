@@ -60,7 +60,7 @@ bench() {
     osz=$(stat -c%s "$out")
     ratio=$(awk "BEGIN{printf \"%.4f\", $osz/$insz}")
     cpu=$(awk "BEGIN{printf \"%.2f\", $u+$s}")
-    thru=$(awk "BEGIN{e=$e; if (e>0) printf \"%.1f\", ($insz/1048576)/e; else printf \"n/a\"}")
+    thru=$(awk "BEGIN{e=$e; if (e>0) printf \"%.1f\", ($insz/1000000)/e; else printf \"n/a\"}")
     printf '%-9s wall=%ss cpu=%ss %%cpu=%s rss=%sKB thru=%s MB/s ratio=%s\n' \
       "$name" "$e" "$cpu" "$p" "$m" "$thru" "$ratio"
   else

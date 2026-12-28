@@ -223,11 +223,11 @@ IEEE-float WAV is rejected.
 
 ## Performance
 
-At level 5 on one core, go-flac encodes 34 to 53% faster and decodes 10 to 52% faster than
-the C `flac` 1.5.0 that Debian and Ubuntu package, measured on an Intel i5-7260U and a
-Raspberry Pi 5. A `flac` built with `gcc -O3` is closer: on Intel, go-flac encodes 8 to 24%
-faster than that and decodes between 2% slower and 25% faster. On a Raspberry Pi 3 the C
-version is still ahead. The files are within 0.3% of the same size.
+At level 5 on one core, go-flac encodes 23 to 58% faster and decodes 33 to 66% faster than
+the C `flac` 1.5.0 on an Intel i5-7260U and a Raspberry Pi 5, and does both 2 to 19% faster
+on a Raspberry Pi 3. Two builds of `flac` were measured, the package of Debian and Ubuntu and
+one built with `gcc -O3`, and the faster one counts. The files are within 0.3% of the same
+size.
 
 [doc/benchmarks.md](doc/benchmarks.md) has all numbers, a comparison with SoX and ffmpeg,
 and the commands to measure on your own machine.
