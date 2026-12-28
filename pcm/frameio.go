@@ -246,7 +246,7 @@ func (e *FrameEncoder) emitFrame(chunk []byte, n int, final bool, emit func(fram
 	for c := range e.ch {
 		e.ch[c] = e.ch[c][:n]
 	}
-	deinterleaveSamples(e.ch, chunk, n, e.cfg.Channels, e.bytesPS)
+	deinterleaveSamples(e.ch, chunk, e.bytesPS)
 
 	buf := frame.EncodeFrame(e.bw, e.work, e.params, e.si, e.ch, e.frameNum)
 	if err := emit(buf, n); err != nil {

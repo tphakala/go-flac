@@ -43,16 +43,9 @@ func TestWastedBits64(t *testing.T) {
 	}
 }
 
-func TestAllEqual64AndShiftRight64(t *testing.T) {
+func TestAllEqual64(t *testing.T) {
 	if !allEqual64([]int64{5, 5, 5}) || allEqual64([]int64{5, 6}) {
 		t.Fatal("allEqual64 wrong")
-	}
-	got := shiftRight64([]int64{8, -8, 1 << 33}, 3)
-	want := []int64{1, -1, 1 << 30}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("shiftRight64[%d] = %d, want %d", i, got[i], want[i])
-		}
 	}
 }
 

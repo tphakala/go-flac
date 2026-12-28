@@ -494,7 +494,7 @@ func (e *Encoder) emitBlock(chunk []byte, n int, final bool) error {
 	for c := range e.ch {
 		e.ch[c] = e.ch[c][:n]
 	}
-	deinterleaveSamples(e.ch, chunk, n, e.cfg.Channels, e.bytesPS)
+	deinterleaveSamples(e.ch, chunk, e.bytesPS)
 
 	frameOffset := e.audioBytes // byte offset of this frame from the first frame
 	firstSample := e.total      // first inter-channel sample of this block

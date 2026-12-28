@@ -7,6 +7,7 @@ import (
 	"github.com/tphakala/go-flac/internal/bitio"
 	"github.com/tphakala/go-flac/internal/lpc"
 	"github.com/tphakala/go-flac/internal/rice"
+	simdi32 "github.com/tphakala/simd/i32"
 )
 
 // wastedBits returns the number of low-order zero bits common to every sample.
@@ -75,8 +76,6 @@ type subframePlan struct {
 // workspace slot idx, so writeSubframe emits the carried data without recomputing
 // residuals or re-running the Rice search. idx is the candidate slot (0..3 for the
 // stereo candidates; the independent path uses 0).
-//
-//nolint:dupl // intentional: typed parallel of planSubframe64
 func planSubframe(ws *Workspace, idx int, s []int32, bps int, p Params, window []float64) subframePlan {
 	if allEqual(s) {
 		return subframePlan{kind: 0, bits: 1 + 6 + 1 + bps, cand: idx}
@@ -101,9 +100,7 @@ func planSubframe(ws *Workspace, idx int, s []int32, bps int, p Params, window [
 		shifted = s
 	} else {
 		shifted = ws.ensureShifted32(len(s))
-		for i, v := range s {
-			shifted[i] = v >> uint(wasted)
-		}
+		simdi32.ShiftRight(shifted, s, wasted)
 	}
 
 	fOrder, fResBits := chooseFixedOrder(ws, shifted, p)
@@ -288,28 +285,12 @@ func allEqual64(s []int64) bool {
 	return true
 }
 
-// shiftRight64 returns a new slice with every element of s shifted right by
-// wasted bits. Returns s directly when wasted is zero. Used by tests; the encoder
-// hot path uses planSubframe64's inline workspace-backed shift instead.
-func shiftRight64(s []int64, wasted int) []int64 {
-	if wasted == 0 {
-		return s
-	}
-	out := make([]int64, len(s))
-	for i, v := range s {
-		out[i] = v >> uint(wasted)
-	}
-	return out
-}
-
 // chooseFixedOrder64 selects the fixed predictor order by estimated Rice cost
 // (abs-sum of each order's residual) and returns that estimate. The winning
 // subframe's residual is priced exactly by PlanResidualInt64 in planSubframe64,
 // so this estimate only ranks candidates. ExhaustiveFixed, when set, prices every
 // order with a full Rice search for a marginally tighter pick. Mirrors
 // chooseFixedOrder but operates on int64 samples for wide bit-depth support.
-//
-//nolint:dupl // int64 parallel of chooseFixedOrder
 func chooseFixedOrder64(ws *Workspace, shifted []int64, p Params) (order, resBits int) {
 	maxOrder := min(4, len(shifted)-1)
 	if maxOrder < 0 {
@@ -422,8 +403,6 @@ func writeFixed64(bw *bitio.Writer, ws *Workspace, s []int64, bps int, plan *sub
 // workspace slot idx. Mirrors planSubframe exactly: same accounting, same
 // tie-breaking rules. Unlike planSubframe, it returns the verbatim plan when the
 // winning FIXED or LPC residual is outside the RFC 9639 range (see residualsInRange).
-//
-//nolint:dupl // intentional: typed parallel of planSubframe
 func planSubframe64(ws *Workspace, idx int, s []int64, bps int, p Params, window []float64) subframePlan {
 	if allEqual64(s) {
 		return subframePlan{kind: 0, bits: 1 + 6 + 1 + bps, cand: idx}

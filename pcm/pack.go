@@ -1,122 +1,39 @@
 package pcm
 
-import "encoding/binary"
+import (
+	"github.com/tphakala/go-flac/internal/frame"
+	simdi32 "github.com/tphakala/simd/i32"
+)
 
-// deinterleaveSamples fills ch[c][:blockSize] from src, which must hold exactly
-// blockSize*nch*bytesPS bytes of interleaved little-endian two's-complement PCM.
-// It is the exact inverse of appendPacked, so re-packing the result reproduces src.
+// deinterleaveSamples fills the channels of ch, one or more of the same length, from src,
+// which must hold exactly their samples as interleaved little-endian two's-complement PCM of
+// bytesPS bytes each. simd stops at the end of the shortest slice without a word. It is the
+// exact inverse of appendPacked, so re-packing the result reproduces src.
 //
 // 16-bit PCM (CD audio, the 48 kHz capture path) is the overwhelmingly common
-// case and 24-bit PCM the usual high-resolution one, so mono and stereo at those
-// widths take widened-load fast paths; every other width and channel count uses
-// the generic byte unpacker. The fast paths produce the same int32 values as the
-// generic path.
-func deinterleaveSamples(ch [][]int32, src []byte, blockSize, nch, bytesPS int) {
+// case and 24-bit PCM the usual high-resolution one, so simd unpacks mono and
+// stereo at those widths. Every other width and channel count uses the generic
+// byte unpacker, which gives the same int32 values.
+func deinterleaveSamples(ch [][]int32, src []byte, bytesPS int) {
+	nch := len(ch)
 	switch {
 	case bytesPS == 2 && nch == 1:
-		deinterleave16Mono(ch[0], src, blockSize)
+		simdi32.UnpackInt16LE(ch[0], src)
 	case bytesPS == 2 && nch == 2:
-		deinterleave16Stereo(ch[0], ch[1], src, blockSize)
+		simdi32.Deinterleave2Int16LE(ch[0], ch[1], src)
 	case bytesPS == 3 && nch == 1:
-		deinterleave24Mono(ch[0], src, blockSize)
+		simdi32.UnpackInt24LE(ch[0], src)
 	case bytesPS == 3 && nch == 2:
-		deinterleave24Stereo(ch[0], ch[1], src, blockSize)
+		simdi32.Deinterleave2Int24LE(ch[0], ch[1], src)
 	default:
-		deinterleaveSamplesGeneric(ch, src, blockSize, nch, bytesPS)
+		deinterleaveSamplesGeneric(ch, src, bytesPS)
 	}
-}
-
-// deinterleave16Mono fills dst[:n] from n consecutive little-endian int16
-// samples in src, sign-extending each to int32. It reads four samples per 64-bit
-// load so the compiler emits one widened move instead of eight byte loads, then
-// finishes the remainder one sample at a time.
-func deinterleave16Mono(dst []int32, src []byte, n int) {
-	dst = dst[:n]
-	src = src[:2*n]
-	i := 0
-	for ; i+4 <= n; i += 4 {
-		w := binary.LittleEndian.Uint64(src[2*i:])
-		dst[i] = int32(int16(w))
-		dst[i+1] = int32(int16(w >> 16))
-		dst[i+2] = int32(int16(w >> 32))
-		dst[i+3] = int32(int16(w >> 48))
-	}
-	for ; i < n; i++ {
-		dst[i] = int32(int16(binary.LittleEndian.Uint16(src[2*i:])))
-	}
-}
-
-// deinterleave16Stereo splits 2*n interleaved little-endian int16 samples
-// (L0,R0,L1,R1,...) into left[:n] and right[:n], sign-extending each to int32.
-// It consumes two stereo frames per 64-bit load and handles a final odd frame
-// with a 32-bit-load tail.
-func deinterleave16Stereo(left, right []int32, src []byte, n int) {
-	left = left[:n]
-	right = right[:n]
-	src = src[:4*n]
-	i := 0
-	for ; i+2 <= n; i += 2 {
-		w := binary.LittleEndian.Uint64(src[4*i:])
-		left[i] = int32(int16(w))
-		right[i] = int32(int16(w >> 16))
-		left[i+1] = int32(int16(w >> 32))
-		right[i+1] = int32(int16(w >> 48))
-	}
-	for ; i < n; i++ {
-		w := binary.LittleEndian.Uint32(src[4*i:])
-		left[i] = int32(int16(w))
-		right[i] = int32(int16(w >> 16))
-	}
-}
-
-// deinterleave24Mono fills dst[:n] from n consecutive little-endian 24-bit
-// samples in src, sign-extending each to int32. Two samples come from each 64-bit
-// load, whose last two bytes belong to the next pair, so the loop stops while a
-// full load is still inside src and the tail reads one sample at a time.
-func deinterleave24Mono(dst []int32, src []byte, n int) {
-	dst = dst[:n]
-	src = src[:3*n]
-	i := 0
-	for ; 3*i+8 <= len(src); i += 2 {
-		w := binary.LittleEndian.Uint64(src[3*i:])
-		dst[i] = int32(uint32(w)<<8) >> 8
-		dst[i+1] = int32(uint32(w>>16)) >> 8
-	}
-	for ; i < n; i++ {
-		dst[i] = le24(src[3*i:])
-	}
-}
-
-// deinterleave24Stereo splits 2*n interleaved little-endian 24-bit samples
-// (L0,R0,L1,R1,...) into left[:n] and right[:n], sign-extending each to int32. It
-// takes one stereo frame per 64-bit load; the last frame has only its own 6 bytes
-// left, so the tail reads it.
-func deinterleave24Stereo(left, right []int32, src []byte, n int) {
-	left = left[:n]
-	right = right[:n]
-	src = src[:6*n]
-	i := 0
-	for ; 6*i+8 <= len(src); i++ {
-		w := binary.LittleEndian.Uint64(src[6*i:])
-		left[i] = int32(uint32(w)<<8) >> 8
-		right[i] = int32(uint32(w>>16)) >> 8
-	}
-	for ; i < n; i++ {
-		left[i] = le24(src[6*i:])
-		right[i] = le24(src[6*i+3:])
-	}
-}
-
-// le24 returns the little-endian 24-bit sample at the start of b, sign-extended.
-func le24(b []byte) int32 {
-	_ = b[2]
-	return int32(uint32(b[0])<<8|uint32(b[1])<<16|uint32(b[2])<<24) >> 8
 }
 
 // deinterleaveSamplesGeneric is the byte-at-a-time unpacker for the sample
-// widths and channel counts the fast paths above do not cover.
-func deinterleaveSamplesGeneric(ch [][]int32, src []byte, blockSize, nch, bytesPS int) {
-	idx := 0
+// widths and channel counts that simd has no function for.
+func deinterleaveSamplesGeneric(ch [][]int32, src []byte, bytesPS int) {
+	blockSize, nch, idx := len(ch[0]), len(ch), 0
 	switch bytesPS {
 	case 1:
 		for i := range blockSize {
@@ -154,55 +71,88 @@ func deinterleaveSamplesGeneric(ch [][]int32, src []byte, blockSize, nch, bytesP
 	}
 }
 
-// packLE16Mono writes src[:n] as n consecutive little-endian int16 samples into
-// dst, four samples per 64-bit store so the compiler emits one widened move
-// instead of eight byte writes, then finishes the remainder one sample at a time.
-// It is the exact inverse of deinterleave16Mono and the widened analogue of
-// appendPacked's scalar 16-bit mono store. dst must hold at least 2*n bytes.
-//
-// Each sample is truncated to its low 16 bits via a uint16 cast BEFORE widening,
-// matching the scalar store: without that cast a negative int32 would sign-extend
-// into the neighboring sample's bytes. The shifts and PutUint64 are value-based
-// and little-endian on every architecture, so the bytes are identical to the
-// scalar store on all hosts, not only little-endian ones.
-//
-// In this form of the loop the loads need no bounds checks on 64-bit targets. One that
-// moves both slices forward needs none on any target, but is slower on most.
-func packLE16Mono(dst []byte, src []int32, n int) {
-	dst = dst[:2*n]
-	src = src[:n]
-	i := 0
-	for ; i < len(src)-3; i += 4 {
-		w := uint64(uint16(src[i])) | uint64(uint16(src[i+1]))<<16 |
-			uint64(uint16(src[i+2]))<<32 | uint64(uint16(src[i+3]))<<48
-		binary.LittleEndian.PutUint64(dst[2*i:], w)
+// appendPacked appends the frame's interleaved little-endian PCM to dst. It grows
+// dst once to the exact size and writes by index, so a warmed-up reused buffer
+// packs each frame with no further allocation or per-byte append overhead.
+func appendPacked(dst []byte, fr *frame.Frame, bytesPS int) []byte {
+	nch := len(fr.Channels)
+	oldLen := len(dst)
+	newLen := oldLen + fr.BlockSize*nch*bytesPS
+	if cap(dst) < newLen {
+		grown := make([]byte, newLen)
+		copy(grown, dst)
+		dst = grown
+	} else {
+		dst = dst[:newLen]
 	}
-	for ; i < n; i++ {
-		binary.LittleEndian.PutUint16(dst[2*i:], uint16(src[i]))
+	idx := oldLen
+	// Specialize on the byte width (1..4 for all FLAC bit depths) so the inner
+	// loop and variable shift drop out of the per-sample hot path.
+	switch bytesPS {
+	case 1:
+		for i := range fr.BlockSize {
+			for ch := range nch {
+				dst[idx] = byte(fr.Channels[ch][i])
+				idx++
+			}
+		}
+	case 2:
+		// simd packs mono and stereo, a scalar store other channel counts. Both drop the
+		// bits above the sample width.
+		switch nch {
+		case 1:
+			simdi32.PackInt16LE(dst[oldLen:], fr.Channels[0])
+		case 2:
+			simdi32.Interleave2Int16LE(dst[oldLen:], fr.Channels[0], fr.Channels[1])
+		default:
+			for i := range fr.BlockSize {
+				for ch := range nch {
+					v := uint16(fr.Channels[ch][i])
+					dst[idx] = byte(v)
+					dst[idx+1] = byte(v >> 8)
+					idx += 2
+				}
+			}
+		}
+	case 3:
+		// As in the 16-bit case.
+		switch nch {
+		case 1:
+			simdi32.PackInt24LE(dst[oldLen:], fr.Channels[0])
+		case 2:
+			simdi32.Interleave2Int24LE(dst[oldLen:], fr.Channels[0], fr.Channels[1])
+		default:
+			for i := range fr.BlockSize {
+				for ch := range nch {
+					v := uint32(fr.Channels[ch][i])
+					dst[idx] = byte(v)
+					dst[idx+1] = byte(v >> 8)
+					dst[idx+2] = byte(v >> 16)
+					idx += 3
+				}
+			}
+		}
+	case 4:
+		for i := range fr.BlockSize {
+			for ch := range nch {
+				v := uint32(fr.Channels[ch][i])
+				dst[idx] = byte(v)
+				dst[idx+1] = byte(v >> 8)
+				dst[idx+2] = byte(v >> 16)
+				dst[idx+3] = byte(v >> 24)
+				idx += 4
+			}
+		}
+	default:
+		for i := range fr.BlockSize {
+			for ch := range nch {
+				v := uint32(fr.Channels[ch][i])
+				for b := range bytesPS {
+					dst[idx] = byte(v >> (uint(b) * 8))
+					idx++
+				}
+			}
+		}
 	}
-}
-
-// packLE24Mono writes src[:n] as n consecutive little-endian 24-bit samples into
-// dst, four samples per three 32-bit stores, then finishes the remainder byte by
-// byte. It is the widened analogue of appendPacked's scalar 24-bit store. dst must
-// hold at least 3*n bytes. The masks and shifts drop the bits above the 24th, so a
-// negative sample does not sign-extend into its neighbour. A 64-bit store is not used,
-// because it is slower on 32-bit x86.
-func packLE24Mono(dst []byte, src []int32, n int) {
-	dst = dst[:3*n]
-	src = src[:n]
-	i := 0
-	for ; i < len(src)-3; i += 4 { // the form of packLE16Mono
-		out := dst[3*i:][:12]
-		b, c := uint32(src[i+1]), uint32(src[i+2])
-		binary.LittleEndian.PutUint32(out, uint32(src[i])&0xFFFFFF|b<<24)
-		binary.LittleEndian.PutUint32(out[4:], b>>8&0xFFFF|c<<16)
-		binary.LittleEndian.PutUint32(out[8:], c>>16&0xFF|uint32(src[i+3])<<8)
-	}
-	for ; i < n; i++ {
-		v := uint32(src[i])
-		dst[3*i] = byte(v)
-		dst[3*i+1] = byte(v >> 8)
-		dst[3*i+2] = byte(v >> 16)
-	}
+	return dst
 }

@@ -47,16 +47,11 @@
 
 // func readRice32ARM64(dst []int32, buf []byte, k uint, acc uint64, nbits uint) (n, pos int, accOut uint64, nbitsOut uint, high uint64)
 //
-// Where it can, it decodes a group of symbols for every top-up and checks only once that
-// the accumulator held them all: 4 symbols up to k = 10, which leaves 12 of the 56 bits to
-// their quotients, and 3 up to k = 15, which leaves 8. In recordings of music and of birds
-// at most 0.7% of the groups did not fit. Such a group is decoded again one symbol at a
-// time, and so are the symbols of a larger k and the last few of dst, too few for a group.
+// The comment of readRiceGo describes the contract and the groups.
 //
 // In a group the accumulator is rotated, not shifted: the bits of a symbol come out at the
 // bottom, where a mask leaves its remainder. The zeros counted past the last valid bit
-// then depend on bits already used, but only in a group that is rejected anyway. A folded
-// value of a group cannot reach 2^32: its quotient is at most 63 and k at most 15.
+// then depend on bits already used, but only in a group that is rejected anyway.
 //
 // R0 = next dst, R1 = end of dst, R2 = next byte, R3 = last byte a load may start at,
 // R4 = k, R5 = -(k+1), R6 = accumulator, R7 = its valid bits, R8 = high, R9 = (1<<k)-1,

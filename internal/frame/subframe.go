@@ -9,6 +9,7 @@ import (
 	"github.com/tphakala/go-flac/internal/i32"
 	"github.com/tphakala/go-flac/internal/lpc"
 	"github.com/tphakala/go-flac/internal/rice"
+	simdi32 "github.com/tphakala/simd/i32"
 )
 
 // errSubframeOutOfRange is the deferral signal for a subframe, or a stereo
@@ -122,11 +123,21 @@ func decodeSubframeT[T rice.Sample](br *bitio.Reader, dst []T, bps int) error {
 	}
 
 	if wasted > 0 {
-		for i := range dst {
-			dst[i] <<= uint(wasted)
-		}
+		shiftLeft(dst, wasted)
 	}
 	return nil
+}
+
+// shiftLeft puts the n wasted bits back below every sample. n is below the bit depth of the
+// subframe, so it is in the range that simd takes.
+func shiftLeft[T rice.Sample](dst []T, n int) {
+	if d, ok := any(dst).([]int32); ok {
+		simdi32.ShiftLeft(d, d, n)
+		return
+	}
+	for i := range dst {
+		dst[i] <<= uint(n)
+	}
 }
 
 // decodeResidual reads the Rice residual of a FIXED or LPC subframe and maps a
