@@ -339,7 +339,7 @@ const (
 // maxProbeWindow caps the doubling of a seek-probe read. A real FLAC frame is far smaller,
 // so this bounds what a probe buffers if a frame that seems to run on would otherwise
 // drive the probe window to the whole stream. A frame that does not fit is left to
-// decodeAt, which like Read buffers all of it.
+// decodeAt, which like Read takes it one read block at a time.
 const maxProbeWindow = 1 << 24 // 16 MiB
 
 // maxScanCost is the budget of one seek for frame starts that turn out not to be good
@@ -537,8 +537,8 @@ func (d *Decoder) searchFrame(target int64) (found foundFrame, ok bool, err erro
 
 // decodeAt strictly decodes the frame at absolute offset b into d.probeFrame. Its error
 // is flac.ErrTruncatedStream when the source holds nothing at b, and otherwise the one
-// Read reports for the bytes there. It decodes through d.br, so unlike probe it has no
-// limit on the frame size; what it buffers is bounded by the bytes the source holds.
+// Read reports for the bytes there. It decodes through d.br, one read block at a time, so
+// unlike probe it has no limit on the frame size.
 func (d *Decoder) decodeAt(b int64) (foundFrame, error) {
 	if b >= d.streamEnd { // do not chase a source that grew since it was measured
 		return foundFrame{}, flac.ErrTruncatedStream

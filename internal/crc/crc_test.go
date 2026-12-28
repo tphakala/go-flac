@@ -34,23 +34,26 @@ func TestChecksumHelpers(t *testing.T) {
 	}
 }
 
-func TestChecksum16MatchesScalar(t *testing.T) {
+// TestBulkCRC16MatchesScalar checks Checksum16, and Update16Bytes from a start value, against
+// one Update16 per byte.
+func TestBulkCRC16MatchesScalar(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
-	// Checksum16 delegates to the SIMD crc kernel; these lengths straddle the
+	// Both functions delegate to the SIMD crc kernel; these lengths straddle the
 	// 16-byte fold stride, the fold threshold, and odd tails so both the folded
 	// path and the scalar fallback are exercised against the byte-at-a-time loop.
 	for _, n := range []int{0, 1, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 47, 48, 64, 255, 4096, 4097, 4111} {
 		buf := make([]byte, n)
-		for i := range buf {
-			buf[i] = byte(r.Intn(256))
-		}
-		// scalarChecksum16 is the reference byte-at-a-time loop kept in the test.
-		var c uint16
+		r.Read(buf)
+		start := uint16(r.Uint32())
+		sum, cont := uint16(0), start
 		for _, b := range buf {
-			c = (c << 8) ^ table16[byte(c>>8)^b]
+			sum, cont = Update16(sum, b), Update16(cont, b)
 		}
-		if got := Checksum16(buf); got != c {
-			t.Fatalf("n=%d: Checksum16=%#04x want %#04x", n, got, c)
+		if got := Checksum16(buf); got != sum {
+			t.Errorf("n=%d: Checksum16=%#04x want %#04x", n, got, sum)
+		}
+		if got := Update16Bytes(start, buf); got != cont {
+			t.Errorf("n=%d: Update16Bytes(%#04x)=%#04x want %#04x", n, start, got, cont)
 		}
 	}
 }

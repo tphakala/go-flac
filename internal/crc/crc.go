@@ -60,3 +60,8 @@ func Checksum8(p []byte) uint8 {
 func Checksum16(p []byte) uint16 {
 	return simdcrc.Checksum16(p)
 }
+
+// Update16Bytes folds p into a running CRC-16. It is Checksum16 from any start value.
+func Update16Bytes(crc uint16, p []byte) uint16 {
+	return simdcrc.Update16(crc, p)
+}
