@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -77,7 +78,7 @@ func TestReadWAVHeaderFmtExtension(t *testing.T) {
 	const fmtEnd = 12 + 8 + 16
 	wav := buildWAV(wavFormatExtensible, 2, 96000, 24, make([]byte, 12))
 	withFmtSize := func(size uint32, ext int) []byte {
-		b := slices.Insert(slices.Clone(wav), fmtEnd, make([]byte, ext)...)
+		b := slices.Insert(slices.Clone(wav), fmtEnd, bytes.Repeat([]byte{0xAA}, ext)...)
 		binary.LittleEndian.PutUint32(b[16:], size)
 		return b
 	}
@@ -88,15 +89,17 @@ func TestReadWAVHeaderFmtExtension(t *testing.T) {
 		}
 	}
 
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	_, err := readWAVHeader(bytes.NewReader(withFmtSize(1<<30, 0)))
-	runtime.ReadMemStats(&after)
-	if err == nil {
-		t.Error("fmt chunk larger than the file: want error")
-	}
-	if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
-		t.Errorf("allocated %d bytes for a fmt chunk that claims 1 GiB", got)
+	for _, size := range []uint32{1 << 30, math.MaxUint32} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := readWAVHeader(bytes.NewReader(withFmtSize(size, 0)))
+		runtime.ReadMemStats(&after)
+		if err == nil {
+			t.Errorf("fmt chunk that claims %d bytes, more than the file has: want error", size)
+		}
+		if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
+			t.Errorf("allocated %d bytes for a fmt chunk that claims %d", got, size)
+		}
 	}
 }
 
