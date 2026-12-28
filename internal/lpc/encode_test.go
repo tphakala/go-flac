@@ -150,7 +150,7 @@ func TestFixedAbsSumsMatchesPerOrderEdgeCases(t *testing.T) {
 	// behavior, lengths straddling the vector width for tail handling, and
 	// magnitudes near the 24-bit domain (the encoder's int32 fixed-residual range,
 	// where FixedResidualsDiff is a valid independent reference). Run under
-	// GODEBUG=cpu.avx2=off too to assert SIMD/pure-Go parity.
+	// SIMD_DISABLE=all too to assert SIMD/pure-Go parity.
 	const lim = int32(1) << 23 // 24-bit signed domain: residuals stay within int32
 	lengths := []int{0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 64}
 	s := uint32(0x12345)

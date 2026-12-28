@@ -14,10 +14,10 @@ import (
 // Static checks over the assembly of every package in the module. They read the source
 // files, so they run on every architecture and need no CPU feature.
 
-// asmSuffixes are the only names an assembly file may carry. The checks below select
-// their files by suffix, so a file named otherwise (say rice_avx2.s behind a build
-// tag) would escape all of them.
-var asmSuffixes = []string{"_amd64.s", "_arm64.s"}
+// asmArchs are the only architectures an assembly file may be named for. The checks below
+// select their files by the suffix _GOARCH.s, so a file named otherwise (say rice_avx2.s
+// behind a build tag) would escape all of them.
+var asmArchs = []string{"amd64", "arm64"}
 
 // asmFiles returns the path of every assembly file in the module. It leaves out what the
 // go command leaves out of ./...: testdata, vendor, directories that start with a dot or
@@ -48,10 +48,11 @@ func asmFiles(t *testing.T) []string {
 	return files
 }
 
-// asmSources returns the contents of the assembly files that end in suffix, keyed by
-// path, and fails when there is none.
-func asmSources(t *testing.T, suffix string) map[string]string {
+// asmSources returns the contents of the assembly files for goarch, keyed by path, and
+// fails when there is none.
+func asmSources(t *testing.T, goarch string) map[string]string {
 	t.Helper()
+	suffix := "_" + goarch + ".s"
 	out := make(map[string]string)
 	for _, f := range asmFiles(t) {
 		if !strings.HasSuffix(f, suffix) {
@@ -73,8 +74,8 @@ func asmSources(t *testing.T, suffix string) map[string]string {
 // checks below.
 func TestAsmFileNames(t *testing.T) {
 	for _, f := range asmFiles(t) {
-		if !slices.ContainsFunc(asmSuffixes, func(suffix string) bool { return strings.HasSuffix(f, suffix) }) {
-			t.Errorf("%s: assembly file name must end in one of %v", f, asmSuffixes)
+		if !slices.ContainsFunc(asmArchs, func(goarch string) bool { return strings.HasSuffix(f, "_"+goarch+".s") }) {
+			t.Errorf("%s: assembly file name must end in _GOARCH.s, for one of %v", f, asmArchs)
 		}
 	}
 }
@@ -84,7 +85,7 @@ func TestAsmFileNames(t *testing.T) {
 // comment, or one the disassembler cannot decode, fails. Not parallel: asmcheck's
 // decoder writes package state without synchronization.
 func TestAsmWordEncodings(t *testing.T) {
-	for file, src := range asmSources(t, "_arm64.s") {
+	for file, src := range asmSources(t, "arm64") {
 		for _, d := range asmcheck.ScanSource(src) {
 			if d.Source == asmcheck.NoComment {
 				t.Errorf("%s:%d  0x%08X  has no comment naming its instruction", file, d.Line, d.Hex)
@@ -108,7 +109,7 @@ func TestAsmWordEncodings(t *testing.T) {
 // TestKernelDispatch sees those. asmcheck does not expand macros here, so a
 // kernel's ISA-defining instructions must stay outside them.
 func TestAmd64KernelISALevel(t *testing.T) {
-	for file, src := range asmSources(t, "_amd64.s") {
+	for file, src := range asmSources(t, "amd64") {
 		kernels := asmcheck.ScanX86Source(src)
 		if len(kernels) == 0 {
 			t.Errorf("%s: no TEXT symbol found", file)
@@ -129,9 +130,8 @@ func TestAmd64KernelISALevel(t *testing.T) {
 // crash that stays latent until the function gains a CALL into the runtime or a
 // stack map. Not parallel, for the reason given at TestAsmWordEncodings.
 func TestAsmGoroutineRegister(t *testing.T) {
-	for _, suffix := range asmSuffixes {
-		goarch := strings.TrimSuffix(strings.TrimPrefix(suffix, "_"), ".s")
-		for file, src := range asmSources(t, suffix) {
+	for _, goarch := range asmArchs {
+		for file, src := range asmSources(t, goarch) {
 			uses, err := asmcheck.GoroutineRegisterUses(goarch, src)
 			if err != nil {
 				t.Errorf("%s: %v", file, err)
@@ -149,7 +149,7 @@ func TestAsmGoroutineRegister(t *testing.T) {
 // x86 parts either one costs a state transition or a false dependency on every
 // vector register. The scanner fails closed: what it does not model is an error.
 func TestAmd64KernelUpperState(t *testing.T) {
-	for file, src := range asmSources(t, "_amd64.s") {
+	for file, src := range asmSources(t, "amd64") {
 		kernels, err := asmcheck.ScanX86UpperState(src)
 		if err != nil {
 			t.Errorf("%s: %v", file, err)
@@ -167,19 +167,14 @@ func TestAmd64KernelUpperState(t *testing.T) {
 }
 
 // TestKernelDispatch rejects a kernel that Go code can run on a CPU without a feature
-// the kernel needs, and one that never runs. No other test sees either on a CPU that
-// has the features: a kernel and the Go loop beside it give the same results.
+// the kernel needs, and one that no Go code leads to. A parity test sees neither on a
+// CPU that has the features: a kernel and the Go loop beside it give the same results.
 func TestKernelDispatch(t *testing.T) {
-	for _, suffix := range asmSuffixes {
-		goarch := strings.TrimSuffix(strings.TrimPrefix(suffix, "_"), ".s")
-		dirs := make(map[string]bool)
-		for file := range asmSources(t, suffix) {
-			dirs[filepath.Dir(file)] = true
-		}
-		for dir := range dirs {
-			issues, err := asmcheck.CheckDispatch(dir, "linux", goarch)
+	for _, goarch := range asmArchs {
+		for file := range asmSources(t, goarch) {
+			issues, err := asmcheck.CheckDispatch(filepath.Dir(file), "linux", goarch)
 			if err != nil {
-				t.Errorf("%s: %v", goarch, err)
+				t.Errorf("%s: %v", file, err)
 			}
 			for _, is := range issues {
 				t.Errorf("%s: %s", is.Pos, is.Message)
