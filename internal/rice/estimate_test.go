@@ -42,7 +42,7 @@ func TestZigzagSumMatchesScalarEdgeCases(t *testing.T) {
 	// int32 extremes (zigzag(MinInt32) == 0xFFFFFFFF, the widest single term) and
 	// a spread of lengths around the vector width so the kernel's tail handling is
 	// exercised. The scalar zigzag is the reference on every length. Run under
-	// SIMD_DISABLE=all as well to assert SIMD/pure-Go parity.
+	// SIMD_DISABLE=all with -count=1 as well to assert SIMD/pure-Go parity.
 	const minI32 = int32(-1 << 31)
 	const maxI32 = int32(1<<31 - 1)
 	lengths := []int{0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 127}
