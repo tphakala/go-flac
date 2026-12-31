@@ -19,6 +19,11 @@ import (
 // behind a build tag) would escape all of them.
 var asmArchs = []string{"amd64", "arm64"}
 
+// allowedAsmArchs lists all architectures permitted for *_GOARCH.s files.
+// Baseline 32-bit arm assembly uses only ARMv5+ instructions (CLZ) and needs no
+// runtime CPU feature gate on GOARM=5/6/7.
+var allowedAsmArchs = []string{"amd64", "arm64", "arm"}
+
 // asmFiles returns the path of every assembly file in the module. It leaves out what the
 // go command leaves out of ./...: testdata, vendor, directories that start with a dot or
 // an underscore, and other modules below this one.
@@ -74,8 +79,8 @@ func asmSources(t *testing.T, goarch string) map[string]string {
 // checks below.
 func TestAsmFileNames(t *testing.T) {
 	for _, f := range asmFiles(t) {
-		if !slices.ContainsFunc(asmArchs, func(goarch string) bool { return strings.HasSuffix(f, "_"+goarch+".s") }) {
-			t.Errorf("%s: assembly file name must end in _GOARCH.s, for one of %v", f, asmArchs)
+		if !slices.ContainsFunc(allowedAsmArchs, func(goarch string) bool { return strings.HasSuffix(f, "_"+goarch+".s") }) {
+			t.Errorf("%s: assembly file name must end in _GOARCH.s, for one of %v", f, allowedAsmArchs)
 		}
 	}
 }
@@ -126,11 +131,11 @@ func TestAmd64KernelISALevel(t *testing.T) {
 }
 
 // TestAsmGoroutineRegister rejects any operand use of the register that holds
-// the current goroutine g (R14 on amd64, R28 on arm64). Writing it corrupts g, a
-// crash that stays latent until the function gains a CALL into the runtime or a
-// stack map. Not parallel, for the reason given at TestAsmWordEncodings.
+// the current goroutine g (R14 on amd64, R28 on arm64, R10 on arm). Writing it
+// corrupts g, a crash that stays latent until the function gains a CALL into the
+// runtime or a stack map. Not parallel, for the reason given at TestAsmWordEncodings.
 func TestAsmGoroutineRegister(t *testing.T) {
-	for _, goarch := range asmArchs {
+	for _, goarch := range allowedAsmArchs {
 		for file, src := range asmSources(t, goarch) {
 			uses, err := asmcheck.GoroutineRegisterUses(goarch, src)
 			if err != nil {
