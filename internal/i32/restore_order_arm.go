@@ -2,21 +2,19 @@
 
 package i32
 
-// maxScalarRestoreOrder is the largest order LPCRestore routes to the unrolled
-// pure-Go scalar kernels (lpc_small.go); higher orders run lpcRestoreGo. There is
-// no SIMD path on 32-bit ARM. Tuned from BenchmarkLPCRestoreOrder on a Raspberry
-// Pi 4 (Cortex-A72 running AArch32 code, GOARM=7; min of 10 runs, ns per 1000
-// samples, scalar kernel / lpcRestoreGo):
+// maxScalarRestoreOrder is 0 on 32-bit ARM because lpcRestoreI32 dispatches to
+// lpcRestoreAsm (MULAL), which outperforms both the unrolled pure-Go scalar
+// kernels (lpc_small.go) and lpcRestoreGo at every measured order.
+// Measured from BenchmarkLPCRestoreOrder on an i.MX6SL Cortex-A9 (GOARM=7,
+// ns per 1000 samples, lpcRestoreAsm / scalar / lpcRestoreGo):
 //
-//	order  1:  8078 / 22038    order  4: 21631 / 19913    order  7: 34958 / 31523
-//	order  2: 10071 / 12274    order  5: 23099 / 23889    order  8: 39901 / 35433
-//	order  3: 16974 / 16154    order  6: 30005 / 27900
+//	order  1: 20468 /  32489 /  38748    order  6: 45839 / 140080 / 182776
+//	order  2: 24870 /  55337 /  69485    order  8: 62092 / 174647 / 242343
+//	order  3: 29056 /  74886 /  99804    order 10: 70513 / 221911 / 295891
+//	order  4: 37455 / 139401 / 126764    order 12: 85237 /    -   / 348193
 //
-// The kernel wins at orders 1 and 2 and is 5-13% slower than the generic loop from
-// order 3 on, except at order 5 where it is 3% faster. The ceiling is the highest
-// order below the first order where the kernel loses by more than 2%. The value
-// applies to every GOARM and every 32-bit ARM core; only a Cortex-A72 was measured.
-const maxScalarRestoreOrder = 2
+// Only Cortex-A9 GOARM=7 was measured; Cortex-A72 and GOARM=5/6 were not.
+const maxScalarRestoreOrder = 0
 
 // maxScalarRestoreOrderNarrow is the largest order LPCRestoreNarrow routes to int32
 // code: the unrolled kernels through maxScalarKernelOrderNarrow and the generic

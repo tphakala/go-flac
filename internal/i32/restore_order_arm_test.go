@@ -9,7 +9,7 @@ import "testing"
 // well, which keeps TestLPCRestoreNarrow_EdgeOfPredicate from comparing the
 // constant with itself.
 const (
-	wantMaxScalarRestoreOrder       = 2
+	wantMaxScalarRestoreOrder       = 0
 	wantMaxScalarRestoreOrderNarrow = 32
 )
 

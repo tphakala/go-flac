@@ -3,7 +3,7 @@
 package i32
 
 // firstSIMDRestoreOrder backs FirstSIMDRestoreOrder: there is no SIMD restore
-// kernel on these builds (lpcRestoreI32 is lpcRestoreGo).
+// kernel on these builds (lpcRestoreI32 is lpcRestoreGo, or the scalar MULAL kernel on arm).
 func firstSIMDRestoreOrder() int { return 0 }
 
 func addI32(dst, a, b []int32) { addGo(dst, a, b) }
@@ -21,10 +21,6 @@ func diff4I32(dst, src []int32) { diff4Go(dst, src) }
 
 func lpcResidualEncodeI32(res, samples, coeffs []int32, shift uint) {
 	lpcResidualEncodeGo(res, samples, coeffs, shift)
-}
-
-func lpcRestoreI32(out, residual, coeffs []int32, shift uint) {
-	lpcRestoreGo(out, residual, coeffs, shift)
 }
 
 func zigzagSumMaxI32(res []int32) (sum uint64, maxU uint32) { return zigzagSumMaxGo(res) }

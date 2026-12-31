@@ -19,6 +19,11 @@ import (
 // behind a build tag) would escape all of them.
 var asmArchs = []string{"amd64", "arm64"}
 
+// allowedAsmArchs lists all architectures permitted for *_GOARCH.s files.
+// Baseline 32-bit arm assembly (lpc_arm.s) uses only ARMv3M+ instructions and
+// needs no runtime CPU feature gate.
+var allowedAsmArchs = []string{"amd64", "arm64", "arm"}
+
 // asmFiles returns the path of every assembly file in the module. It leaves out what the
 // go command leaves out of ./...: testdata, vendor, directories that start with a dot or
 // an underscore, and other modules below this one.
@@ -74,8 +79,8 @@ func asmSources(t *testing.T, goarch string) map[string]string {
 // checks below.
 func TestAsmFileNames(t *testing.T) {
 	for _, f := range asmFiles(t) {
-		if !slices.ContainsFunc(asmArchs, func(goarch string) bool { return strings.HasSuffix(f, "_"+goarch+".s") }) {
-			t.Errorf("%s: assembly file name must end in _GOARCH.s, for one of %v", f, asmArchs)
+		if !slices.ContainsFunc(allowedAsmArchs, func(goarch string) bool { return strings.HasSuffix(f, "_"+goarch+".s") }) {
+			t.Errorf("%s: assembly file name must end in _GOARCH.s, for one of %v", f, allowedAsmArchs)
 		}
 	}
 }
