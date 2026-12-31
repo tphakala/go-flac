@@ -131,11 +131,11 @@ func TestAmd64KernelISALevel(t *testing.T) {
 }
 
 // TestAsmGoroutineRegister rejects any operand use of the register that holds
-// the current goroutine g (R14 on amd64, R28 on arm64). Writing it corrupts g, a
-// crash that stays latent until the function gains a CALL into the runtime or a
-// stack map. Not parallel, for the reason given at TestAsmWordEncodings.
+// the current goroutine g (R14 on amd64, R28 on arm64, R10 on arm). Writing it
+// corrupts g, a crash that stays latent until the function gains a CALL into the
+// runtime or a stack map. Not parallel, for the reason given at TestAsmWordEncodings.
 func TestAsmGoroutineRegister(t *testing.T) {
-	for _, goarch := range asmArchs {
+	for _, goarch := range allowedAsmArchs {
 		for file, src := range asmSources(t, goarch) {
 			uses, err := asmcheck.GoroutineRegisterUses(goarch, src)
 			if err != nil {
